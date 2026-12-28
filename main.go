@@ -153,13 +153,13 @@ func stop() error {
 }
 
 type State struct {
-	Services  []Service `json:"services"`
-	Levels    []string  `json:"levels"`
-	Port      int       `json:"port"`
-	Running   bool      `json:"running"`
-	Provider  string    `json:"provider"` // connected, off, missing, foreign
-	Sends     []string  `json:"mosLevels"`
-	Dests     []View    `json:"destinations"`
+	Services []Service `json:"services"`
+	Levels   []string  `json:"levels"`
+	Port     int       `json:"port"`
+	Running  bool      `json:"running"`
+	Provider string    `json:"provider"` // connected, off, missing, foreign
+	Sends    []string  `json:"mosLevels"`
+	Dests    []View    `json:"destinations"`
 }
 
 func state() (State, error) {

@@ -17,6 +17,9 @@ import (
 // the job it was given and answers with what the test put into "answer".
 func sandbox(t *testing.T) string {
 	dir := t.TempDir()
+	// run as root, the program starts the helper as nobody: let it in
+	must(t, os.Chmod(filepath.Dir(dir), 0o755))
+	must(t, os.Chmod(dir, 0o777))
 	storeDir, runDir, providerDir = filepath.Join(dir, "store"), filepath.Join(dir, "run"), filepath.Join(dir, "providers")
 	python, sender = "/bin/sh", filepath.Join(dir, "send.sh")
 	notifySocket = filepath.Join(dir, "notify.sock")
@@ -119,14 +122,14 @@ func TestEmptySecretIsKeptOnlyForTheSameServer(t *testing.T) {
 func TestSaveRefuses(t *testing.T) {
 	sandbox(t)
 	for name, d := range map[string]Destination{
-		"no level":      ntfy(),
-		"wrong level":   ntfy("loud"),
-		"no topic":      {Service: "ntfy", Levels: []string{"alert"}, Values: map[string]string{"server": "https://a.example"}},
-		"bad server":    {Service: "gotify", Levels: []string{"alert"}, Values: map[string]string{"server": "ftp://a", "token": "abc"}},
-		"bad webhook":   {Service: "discord", Levels: []string{"alert"}, Values: map[string]string{"webhook": "https://evil.example/api/webhooks/1/2"}},
-		"no scheme":     {Service: "url", Levels: []string{"alert"}, Values: map[string]string{"url": "hello"}},
-		"unknown":       {Service: "nope", Levels: []string{"alert"}},
-		"gone":          {ID: "abcdef", Service: "url", Levels: []string{"alert"}, Values: map[string]string{"url": "json://h"}},
+		"no level":    ntfy(),
+		"wrong level": ntfy("loud"),
+		"no topic":    {Service: "ntfy", Levels: []string{"alert"}, Values: map[string]string{"server": "https://a.example"}},
+		"bad server":  {Service: "gotify", Levels: []string{"alert"}, Values: map[string]string{"server": "ftp://a", "token": "abc"}},
+		"bad webhook": {Service: "discord", Levels: []string{"alert"}, Values: map[string]string{"webhook": "https://evil.example/api/webhooks/1/2"}},
+		"no scheme":   {Service: "url", Levels: []string{"alert"}, Values: map[string]string{"url": "hello"}},
+		"unknown":     {Service: "nope", Levels: []string{"alert"}},
+		"gone":        {ID: "abcdef", Service: "url", Levels: []string{"alert"}, Values: map[string]string{"url": "json://h"}},
 	} {
 		if err := save(d); err == nil {
 			t.Errorf("%s: saved", name)
