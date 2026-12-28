@@ -74,7 +74,7 @@ var services = []Service{
 	{Key: "email", Name: "Email", Note: "Sends through your mail provider's SMTP server.", Fields: []Field{
 		{Key: "host", Label: "SMTP server", Example: "smtp.example.com", Hint: "Your mail provider's help pages name it under SMTP or outgoing mail."},
 		{Key: "port", Label: "Port", Optional: true, Example: "587", Hint: "Empty means 587 with STARTTLS, 465 with TLS."},
-		{Key: "security", Label: "Encryption", Optional: true, Example: "STARTTLS",
+		{Key: "security", Label: "Encryption", Optional: true, Example: "starttls",
 			Options: []Option{{"starttls", "STARTTLS (port 587)"}, {"tls", "TLS (port 465)"}, {"none", "None"}},
 			Hint:    "STARTTLS is the usual one, TLS is for servers on port 465. None only for a server in your own network: the password then travels in the clear."},
 		{Key: "user", Label: "User name", Optional: true, Example: "nas@example.com", Hint: "Usually the full mail address. Empty if the server asks for no login."},
