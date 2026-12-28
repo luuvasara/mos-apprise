@@ -369,11 +369,16 @@ func TestAnotherProgramOnThePortIsNotReady(t *testing.T) {
 	}
 }
 
-func launched(t *testing.T) []int {
+// launched lists the services of the test that owns dir, never those of another run.
+func launched(t *testing.T, dir string) []int {
 	var out []int
 	all, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	must(t, err)
 	for _, p := range all {
+		env, err := os.ReadFile(filepath.Join(filepath.Dir(p), "environ"))
+		if err != nil || !strings.Contains("\x00"+string(env), "\x00APPRISE_TEST_DIR="+dir+"\x00") {
+			continue
+		}
 		if b, err := os.ReadFile(p); err == nil && string(b) == "mos-apprise\x00serve\x00" {
 			n, err := strconv.Atoi(filepath.Base(filepath.Dir(p)))
 			must(t, err)
@@ -392,7 +397,7 @@ func TestStartsAtOnceLaunchOneService(t *testing.T) {
 	must(t, err)
 	logFile, daemonCommand = filepath.Join(dir, "log"), asService("APPRISE_TEST_DIR="+dir)
 	t.Cleanup(func() {
-		for _, n := range launched(t) {
+		for _, n := range launched(t, dir) {
 			syscall.Kill(n, syscall.SIGKILL)
 		}
 	})
@@ -410,7 +415,7 @@ func TestStartsAtOnceLaunchOneService(t *testing.T) {
 			t.Fatal("a start never returned")
 		}
 	}
-	if n := launched(t); len(n) != 1 {
+	if n := launched(t, dir); len(n) != 1 {
 		t.Errorf("%d services run", len(n))
 	}
 	if !running(port) {
