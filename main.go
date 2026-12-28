@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +22,11 @@ import (
 
 var levels = []string{"info", "normal", "warning", "alert"}
 
-const logFile = "/var/log/mos-apprise.log"
+var (
+	logFile = "/var/log/mos-apprise.log"
+	// daemonCommand starts the service; a variable so that the tests can start their own.
+	daemonCommand = func(self string) *exec.Cmd { return exec.Command(self, "serve") }
+)
 
 // View is a destination as the page may see it: secrets are only marked as set.
 type View struct {
@@ -58,14 +61,20 @@ func view(d Destination, st map[string]*Status) View {
 	return v
 }
 
+// readyPath is where the service notes its number and port once it listens.
+func readyPath() string { return filepath.Join(runDir, "ready") }
+
+func readyNote(pid, port int) string { return fmt.Sprintf("%d %d", pid, port) }
+
+// running is true when our service says it listens on the port. That something answers
+// there is not enough: it can be another program that had the port first.
 func running(port int) bool {
-	c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), time.Second)
+	n, err := pid()
 	if err != nil {
 		return false
 	}
-	c.Close()
-	pid, _ := pid()
-	return pid > 0
+	b, err := readFile(readyPath(), 64)
+	return err == nil && string(b) == readyNote(n, port)
 }
 
 // pid is the running service of this program, checked so that a reused number is never hit.
@@ -90,6 +99,12 @@ func pid() (int, error) {
 }
 
 func start() error {
+	// one start at a time: two would each launch a service and overwrite the other's number
+	unlock, err := lock("start.lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s, err := update(func(*Store) error { return nil })
 	if err != nil {
 		return err
@@ -97,7 +112,7 @@ func start() error {
 	if running(s.Port) {
 		return nil
 	}
-	if err := makeRunDir(); err != nil {
+	if err := os.Remove(readyPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	out, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
@@ -109,7 +124,7 @@ func start() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, "serve")
+	cmd := daemonCommand(self)
 	cmd.Dir = "/"
 	cmd.Stdout, cmd.Stderr = out, out
 	// its own session and no pipe of the caller, so MOS does not wait for it
@@ -225,7 +240,10 @@ func save(in Destination) error {
 	if len(in.Name) > 60 {
 		return errors.New("the name is longer than 60 characters")
 	}
-	if len(in.Levels) == 0 {
+	if in.Levels == nil {
+		in.Levels = []string{} // the page expects a list
+	}
+	if in.Enabled && len(in.Levels) == 0 {
 		return errors.New("pick at least one level, or switch the destination off")
 	}
 	for _, l := range in.Levels {

@@ -2,13 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -315,5 +319,136 @@ func TestChoices(t *testing.T) {
 	d.Values["security"] = "ssl"
 	if _, err := address(d); err == nil {
 		t.Error("a value that is no choice was taken")
+	}
+}
+
+// TestMain lets the test program stand in for the service: started under the name
+// mos-apprise it serves, or with APPRISE_TEST_IDLE only waits without listening.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "mos-apprise" && len(os.Args) > 1 && os.Args[1] == "serve" {
+		if os.Getenv("APPRISE_TEST_IDLE") != "" {
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		}
+		dir := os.Getenv("APPRISE_TEST_DIR")
+		storeDir, runDir = filepath.Join(dir, "store"), filepath.Join(dir, "run")
+		log.Fatal(serve())
+	}
+	os.Exit(m.Run())
+}
+
+func asService(env ...string) func(string) *exec.Cmd {
+	return func(self string) *exec.Cmd {
+		c := exec.Command(self, "serve")
+		c.Args[0] = "mos-apprise"
+		c.Env = append(os.Environ(), env...)
+		return c
+	}
+}
+
+func freePort(t *testing.T) (net.Listener, int) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	return l, l.Addr().(*net.TCPAddr).Port
+}
+
+// Something else answering on the port does not make our service ready.
+func TestAnotherProgramOnThePortIsNotReady(t *testing.T) {
+	dir := sandbox(t)
+	l, port := freePort(t)
+	defer l.Close()
+	self, err := os.Executable()
+	must(t, err)
+	idle := asService("APPRISE_TEST_IDLE=1")(self)
+	must(t, idle.Start())
+	defer func() { idle.Process.Kill(); idle.Wait() }()
+	write(t, filepath.Join(dir, "run", "pid"), strconv.Itoa(idle.Process.Pid), 0o600)
+	wait(t, "the stand-in", func() bool { n, _ := pid(); return n == idle.Process.Pid })
+	if running(port) {
+		t.Fatal("taken for ready although it does not listen")
+	}
+}
+
+func launched(t *testing.T) []int {
+	var out []int
+	all, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	must(t, err)
+	for _, p := range all {
+		if b, err := os.ReadFile(p); err == nil && string(b) == "mos-apprise\x00serve\x00" {
+			n, err := strconv.Atoi(filepath.Base(filepath.Dir(p)))
+			must(t, err)
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Starts that come at the same time launch one service between them.
+func TestStartsAtOnceLaunchOneService(t *testing.T) {
+	dir := sandbox(t)
+	l, port := freePort(t)
+	must(t, l.Close())
+	_, err := update(func(s *Store) error { s.Port = port; return nil })
+	must(t, err)
+	logFile, daemonCommand = filepath.Join(dir, "log"), asService("APPRISE_TEST_DIR="+dir)
+	t.Cleanup(func() {
+		for _, n := range launched(t) {
+			syscall.Kill(n, syscall.SIGKILL)
+		}
+	})
+	errs := make(chan error, 6)
+	for range cap(errs) {
+		go func() { errs <- start() }()
+	}
+	for range cap(errs) {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a start never returned")
+		}
+	}
+	if n := launched(t); len(n) != 1 {
+		t.Errorf("%d services run", len(n))
+	}
+	if !running(port) {
+		t.Error("the service is not ready")
+	}
+	must(t, stop())
+}
+
+// A login in an address and a short secret are removed like any other.
+func TestShortAndDottedSecretsAreRemoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		d      Destination
+		secret string
+	}{
+		"password with a period": {Destination{Service: "url", Values: map[string]string{"url": "json://bob:pa.ss12@example.org/hook"}}, "pa.ss12"},
+		"short password":         {Destination{Service: "url", Values: map[string]string{"url": "json://bob:q7@example.org/hook"}}, "q7"},
+		"short secret field": {Destination{Service: "email", Values: map[string]string{"host": "smtp.example.com", "from": "a@example.com",
+			"to": "b@example.com", "user": "a@example.com", "password": "z9!"}}, "z9!"},
+	} {
+		a, err := address(c.d)
+		must(t, err)
+		got := redactor(secretsOf(c.d, a)).Replace("the server said " + c.secret + " is wrong at example.org")
+		if strings.Contains(got, c.secret) || !strings.Contains(got, "example.org") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+// A destination that is switched off needs no level, one that is on does.
+func TestSwitchedOffNeedsNoLevel(t *testing.T) {
+	sandbox(t)
+	d := ntfy()
+	if err := save(d); err == nil {
+		t.Fatal("on without a level was saved")
+	}
+	d.Enabled = false
+	must(t, save(d))
+	if l := first(t).Levels; l == nil || len(l) != 0 {
+		t.Fatalf("levels %#v, an empty list expected", l)
 	}
 }

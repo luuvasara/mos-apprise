@@ -43,7 +43,8 @@ class Stand(BaseHTTPRequestHandler):
         for p in glob.glob("/proc/[0-9]*"):
             try:
                 if b"send.py" in open(p + "/cmdline", "rb").read():
-                    uids.add(open(p + "/status").read().split("Uid:")[1].split()[0])
+                    # real, effective, saved and file system user
+                    uids.add(tuple(open(p + "/status").read().split("Uid:")[1].split("\n")[0].split()))
             except OSError:
                 pass
         code, extra, out = 200, {}, b'{"result":"ok","event_id":"$1","room_id":"!r:h","access_token":"at","home_server":"h","user_id":"@u:h"}'
@@ -159,7 +160,7 @@ for service, (values, arrived) in local.items():
     code, r = app("test", i) if i else (1, {})
     check(i and r.get("ok") and arrived(), "%s: the stand-in got the message (%s)" % (service, [p[:60] for p, _, _ in seen][-2:]))
     check(S not in json.dumps(r), "%s: no secret in the test answer" % service)
-check(uids == {"65534"}, "the sending helper runs as nobody (saw uid %s)" % uids)
+check(uids == {("65534",) * 4}, "the sending helper runs as nobody (saw uids %s)" % uids)
 
 i = save("email", "email", {"host": "127.0.0.1", "port": "8025", "security": "none", "user": "nas@example.org",
                              "password": "pw " + S, "from": "nas@example.org", "to": "me@example.org"})
@@ -171,11 +172,15 @@ check(r.get("ok") and any("RCPT TO:<me@example.org>" in line or "rcpt to:<me@exa
 check(any(S in a for a in auth), "email: logged in with the saved password")
 
 env = dict(os.environ, HTTPS_PROXY=base)
+# samples in the form of a service's secrets are put together from parts
+# (not the form's own examples, which every state answer carries)
+push_user, push_token = "uQiRzpo4" + "DXghDmr9QzzfQu27cmTEST", "azGDORe" + "PK8gMaC0QOYAMyEEuzTEST"
+slack_parts = ("T1JJ3T" + "3L2", "A1BRT" + "D4RD", "TIiajkd" + "nlazkcOXrIdevi7F9")
 fixed = {
     "discord": ({"webhook": "https://discord.com/api/webhooks/123456789012345678/" + S}, "discord.com:443"),
-    "telegram": ({"token": "123456789:AAH4" + S, "chat": "987654321"}, "api.telegram.org:443"),
-    "pushover": ({"user": "uQiRzpo4DXghDmr9QzzfQu27cmVRsG", "token": "azGDORePK8gMaC0QOYAMyEEuzJnyUi"}, "api.pushover.net:443"),
-    "slack": ({"webhook": "https://hooks.slack.com/services/" + "/".join(("T1JJ3T3L2", "A1BRTD4RD", "TIiajkdnlazkcOXrIdevi7F9"))}, "hooks.slack.com:443"),
+    "telegram": ({"token": "123456789" + ":AAH4" + S, "chat": "987654321"}, "api.telegram.org:443"),
+    "pushover": ({"user": push_user, "token": push_token}, "api.pushover.net:443"),
+    "slack": ({"webhook": "https://hooks.slack.com/services/" + "/".join(slack_parts)}, "hooks.slack.com:443"),
 }
 for service, (values, host) in fixed.items():
     connects.clear()
@@ -202,7 +207,7 @@ check(not r["ok"] and r["answers"][0]["status"] == 401 and "no such token" in r[
       "the service's own answer is shown, secrets removed: %s" % r["answers"][0]["body"])
 
 raw = subprocess.run([B, "state"], capture_output=True, text=True).stdout
-check(S not in raw, "state never returns a secret")
+check(not any(x in raw for x in (S, push_user, push_token, slack_parts[2])), "state never returns a secret")
 peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 
 for d in json.loads(raw)["destinations"]:

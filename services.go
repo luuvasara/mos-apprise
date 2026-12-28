@@ -242,9 +242,14 @@ func address(d Destination) (string, error) {
 // secretsOf lists the strings that must never show up in an answer, a status or a log.
 func secretsOf(d Destination, addr string) []string {
 	var out []string
+	// add takes a secret of any length
 	add := func(s string) {
-		if len(s) >= 4 {
-			out = append(out, s, url.QueryEscape(s), url.PathEscape(s))
+		if s == "" {
+			return
+		}
+		out = append(out, s, url.QueryEscape(s), url.PathEscape(s))
+		if u, err := url.PathUnescape(s); err == nil && u != s {
+			out = append(out, u)
 		}
 	}
 	s := serviceByKey(d.Service)
@@ -260,12 +265,36 @@ func secretsOf(d Destination, addr string) []string {
 	if i := strings.Index(rest, "://"); i >= 0 {
 		rest = rest[i+3:]
 	}
-	for i, p := range strings.FieldsFunc(rest, func(r rune) bool { return strings.ContainsRune("/@:?&=#", r) }) {
-		// a host name with a dot is not a secret and helps to find the fault
-		if len(p) >= 6 && !(i < 3 && strings.Contains(p, ".")) {
-			if u, err := url.PathUnescape(p); err == nil {
-				add(u)
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, tail := rest[:end], rest[end:]
+	// what stands before the @ is a login: the password whatever it looks like
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		user, password, has := strings.Cut(authority[:at], ":")
+		switch {
+		case has:
+			add(password)
+			// the name before a password is not a secret by itself
+			if len(user) >= 6 && !strings.Contains(user, ".") {
+				add(user)
 			}
+		default:
+			add(user) // alone it is usually a token
+		}
+		authority = authority[at+1:]
+	}
+	separator := func(r rune) bool { return strings.ContainsRune("/@:?&=#", r) }
+	for _, p := range strings.FieldsFunc(authority, separator) {
+		// a host name with a dot is not a secret and helps to find the fault
+		if len(p) >= 6 && !strings.Contains(p, ".") {
+			add(p)
+		}
+	}
+	// short words here are option names and the like
+	for _, p := range strings.FieldsFunc(tail, separator) {
+		if len(p) >= 6 {
 			add(p)
 		}
 	}

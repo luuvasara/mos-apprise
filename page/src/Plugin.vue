@@ -216,13 +216,43 @@ async function guard(work, into = error) {
     busy.value = false;
   }
 }
-const act = (...args) => guard(async () => { state.value = await run(...args); });
+// A test result or a refresh that was asked for before a change says nothing about what is
+// there after it: count the changes and drop what is older.
+let refreshes = 0;
+const changed = {};
+const forget = (id) => {
+  changed[id] = (changed[id] || 0) + 1;
+  delete tests[id];
+};
+const act = (...args) =>
+  guard(async () => {
+    refreshes++;
+    state.value = await run(...args);
+  });
 const submit = () =>
   guard(async () => {
-    state.value = await save(form.value);
-    delete tests[form.value.id];
-    form.value = null;
+    // what was on the form when Save was pressed, also if it is edited or closed meanwhile
+    const draft = form.value;
+    const sent = JSON.parse(JSON.stringify(draft));
+    refreshes++;
+    forget(sent.id);
+    state.value = await save(sent);
+    forget(sent.id);
+    if (form.value === draft) form.value = null;
   }, formError);
+
+async function refresh() {
+  if (busy.value || testing.value || document.hidden) return;
+  const mine = ++refreshes;
+  try {
+    const now = await run('state');
+    if (mine !== refreshes) return;
+    state.value = now;
+    error.value = '';
+  } catch (e) {
+    if (mine === refreshes) error.value = e.message;
+  }
+}
 
 async function del(d) {
   if (confirm.value !== d.id) {
@@ -230,20 +260,25 @@ async function del(d) {
     return;
   }
   confirm.value = '';
+  forget(d.id);
   await act('delete', d.id);
 }
 
 async function test(d) {
   testing.value = d.id;
   delete tests[d.id];
+  const before = changed[d.id];
+  const show = (result) => {
+    if (changed[d.id] === before) tests[d.id] = result;
+  };
   try {
     const r = await run('test', d.id);
     const answers = (r.answers || []).map((a) => `${a.host} answered ${a.status}`).join('; ');
     const said = (r.messages || []).join(' | ');
     const body = !r.ok && r.answers?.length ? ` ${r.answers.at(-1).body}` : '';
-    tests[d.id] = { ok: r.ok, text: [r.ok ? 'Sent.' : 'Not sent.', answers && `${answers}.`, said, body].filter(Boolean).join(' ') };
+    show({ ok: r.ok, text: [r.ok ? 'Sent.' : 'Not sent.', answers && `${answers}.`, said, body].filter(Boolean).join(' ') });
   } catch (e) {
-    tests[d.id] = { ok: false, text: e.message };
+    show({ ok: false, text: e.message });
   } finally {
     testing.value = '';
   }
@@ -252,15 +287,7 @@ async function test(d) {
 let timer;
 onMounted(() => {
   guard(async () => { state.value = await run('state'); });
-  timer = setInterval(async () => {
-    if (busy.value || testing.value || document.hidden) return;
-    try {
-      state.value = await run('state');
-      error.value = '';
-    } catch (e) {
-      error.value = e.message;
-    }
-  }, 10000);
+  timer = setInterval(refresh, 10000);
 });
 onUnmounted(() => clearInterval(timer));
 </script>

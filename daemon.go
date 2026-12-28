@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -226,6 +227,10 @@ func serve() error {
 	}
 	d := newDaemon()
 	if err := writeFile(statusPath(), d.status); err != nil {
+		return err
+	}
+	// only now: the port is ours
+	if err := os.WriteFile(readyPath(), []byte(readyNote(os.Getpid(), s.Port)), 0o600); err != nil {
 		return err
 	}
 	srv := &http.Server{Handler: d, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
