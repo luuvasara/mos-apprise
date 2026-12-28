@@ -1,0 +1,22 @@
+#!/bin/bash
+# Functions MOS calls for the Apprise plugin.
+
+# Connects the plugin to MOS's notifications and starts its service.
+install() {
+	/usr/bin/plugins/mos-apprise setup >/dev/null
+}
+
+# The service runs from memory: start it again after each boot. The provider stays on /boot.
+mos_start() {
+	/usr/bin/plugins/mos-apprise start >/dev/null
+}
+
+plugin_update() {
+	/usr/bin/plugins/mos-apprise stop >/dev/null && /usr/bin/plugins/mos-apprise setup >/dev/null
+}
+
+# Takes the provider out of MOS and stops the service; MOS deletes the saved destinations.
+uninstall() {
+	[ ! -x /usr/bin/plugins/mos-apprise ] || /usr/bin/plugins/mos-apprise remove >/dev/null
+	rm -rf /run/mos-apprise /var/log/mos-apprise.log
+}

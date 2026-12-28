@@ -1,0 +1,263 @@
+# Installs the built package in a container without any network and drives it with
+# stand-in services on the loopback address. With /in/mos-notify (the program from a MOS
+# image) MOS's own sender feeds it; without, that part is reported as skipped.
+import base64
+import glob
+import json
+import os
+import resource
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ok = True
+seen = []  # (path, headers, body)
+connects = []
+mails = []
+uids = set()
+
+
+def check(cond, text):
+    global ok
+    ok = ok and bool(cond)
+    print(("PASS " if cond else "FAIL ") + text, flush=True)
+
+
+class Stand(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.handle_any()
+
+    do_POST = do_PUT = do_GET
+
+    def do_CONNECT(self):  # a proxy that lets nothing through, but shows where one wanted to go
+        connects.append(self.path)
+        self.send_response(403, "stand-in")
+        self.end_headers()
+
+    def handle_any(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        seen.append((self.path, dict(self.headers), body.decode(errors="replace")))
+        for p in glob.glob("/proc/[0-9]*"):
+            try:
+                if b"send.py" in open(p + "/cmdline", "rb").read():
+                    uids.add(open(p + "/status").read().split("Uid:")[1].split()[0])
+            except OSError:
+                pass
+        code, extra, out = 200, {}, b'{"result":"ok","event_id":"$1","room_id":"!r:h","access_token":"at","home_server":"h","user_id":"@u:h"}'
+        if self.path.startswith("/redir-away"):
+            code, extra = 307, {"Location": "http://127.0.0.2:8099/stolen"}
+        elif self.path.startswith("/redir-near"):
+            code, extra = 307, {"Location": "http://127.0.0.1:8099/landed"}
+        elif self.path.startswith("/refuse"):
+            code, out = 401, ("no such token " + self.path).encode()
+        self.send_response(code)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+def smtp(listener):
+    while True:
+        c, _ = listener.accept()
+        f = c.makefile("rwb")
+        say = lambda s: (f.write((s + "\r\n").encode()), f.flush())
+        say("220 stand-in")
+        lines, data = [], False
+        for raw in f:
+            line = raw.decode(errors="replace").rstrip("\r\n")
+            lines.append(line)
+            if data:
+                if line == ".":
+                    data = False
+                    say("250 queued")
+            elif line.upper().startswith("EHLO"):
+                say("250-stand-in\r\n250 AUTH PLAIN LOGIN")
+            elif line.upper().startswith("AUTH PLAIN"):
+                say("235 ok")
+            elif line.upper() == "DATA":
+                data = True
+                say("354 go on")
+            elif line.upper() == "QUIT":
+                say("221 bye")
+                break
+            else:
+                say("250 ok")
+        mails.append(lines)
+        f.close()
+        c.close()
+
+
+server = ThreadingHTTPServer(("0.0.0.0", 8099), Stand)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+mail = socket.create_server(("127.0.0.1", 8025))
+threading.Thread(target=smtp, args=(mail,), daemon=True).start()
+
+B = "/usr/bin/plugins/mos-apprise"
+real = os.path.exists("/in/mos-notify")
+os.makedirs("/boot/config/notify/providers", exist_ok=True)
+os.makedirs("/etc/init.d", exist_ok=True)
+with open("/etc/init.d/notify", "w") as f:
+    f.write("#!/bin/sh\n[ -f /run/n.pid ] && kill $(cat /run/n.pid) 2>/dev/null\nsleep 0.3\n")
+    if real:
+        f.write("/in/mos-notify --verbose >>/tmp/notify.log 2>&1 &\necho $! >/run/n.pid\n")
+os.chmod("/etc/init.d/notify", 0o755)
+# MOS's own kind of provider, to show that it works with and without this plugin
+json.dump({"enabled": True, "url": "http://127.0.0.1:8099/mos-own", "method": "POST", "headers": {"Content-Type": "application/json"},
+           "body": {"message": "{{.Message}}"}}, open("/boot/config/notify/providers/Own.json", "w"))
+
+deb = glob.glob("/in/*.deb")[0]
+subprocess.run(["dpkg", "-i", deb], check=True, stdout=subprocess.DEVNULL)
+
+
+def app(*args, env=None):
+    p = subprocess.run([B, *args], capture_output=True, text=True, env=env)
+    return p.returncode, json.loads(p.stdout or p.stderr)
+
+
+def save(service, name, values, levels=("alert", "warning", "normal"), enabled=False):
+    app("prepare")
+    with open("/run/mos-apprise/incoming.json", "w") as f:
+        json.dump({"service": service, "name": name, "values": values, "levels": list(levels), "enabled": enabled}, f)
+    code, out = app("apply")
+    if code:
+        print("save refused:", out)
+        return None
+    return [d for d in out["destinations"] if d["name"] == name][0]["id"]
+
+
+subprocess.run(["bash", "-c", "source /in/functions; install"], check=True)
+code, st = app("state")
+check(st["running"] and st["provider"] == "connected", "install starts the service and connects the provider")
+prov = json.load(open("/boot/config/notify/providers/mos-apprise.json"))
+check(prov["url"] == "http://127.0.0.1:8971/mos-apprise/notify" and len(prov["token"]) == 48, "provider points at the loopback address with a secret")
+ss = open("/proc/net/tcp").read()
+check("0100007F:230B 00000000:0000 0A" in ss and "00000000:230B 00000000:0000 0A" not in ss, "the service listens on 127.0.0.1 only")
+
+# every form against a stand-in
+base = "http://127.0.0.1:8099"
+S = "SECRETvalue0123456789"
+local = {
+    "ntfy": ({"server": base, "topic": "topic" + S, "token": "tk_" + S}, lambda: any(S in json.dumps(x) for x in seen)),
+    "gotify": ({"server": base, "token": S}, lambda: any("/message" in p for p, _, _ in seen)),
+    "homeassistant": ({"server": base, "token": S}, lambda: any("persistent_notification" in p for p, _, _ in seen)),
+    "matrix": ({"server": base, "user": "nasbot", "password": "p@ss:w/rd" + S, "room": "#nas:stand.in"}, lambda: any("p@ss:w/rd" + S in b for _, _, b in seen)),
+    "signal": ({"server": base, "from": "+358401234567", "to": "+358407654321"}, lambda: any("/v2/send" in p for p, _, _ in seen)),
+    "url": ({"url": "json://127.0.0.1:8099/hook/" + S}, lambda: any(p.startswith("/hook/") for p, _, _ in seen)),
+}
+for service, (values, arrived) in local.items():
+    seen.clear()
+    i = save(service, service, values)
+    code, r = app("test", i) if i else (1, {})
+    check(i and r.get("ok") and arrived(), "%s: the stand-in got the message (%s)" % (service, [p[:60] for p, _, _ in seen][-2:]))
+    check(S not in json.dumps(r), "%s: no secret in the test answer" % service)
+check(uids == {"65534"}, "the sending helper runs as nobody (saw uid %s)" % uids)
+
+i = save("email", "email", {"host": "127.0.0.1", "port": "8025", "security": "none", "user": "nas@example.org",
+                             "password": "pw " + S, "from": "nas@example.org", "to": "me@example.org"})
+code, r = app("test", i)
+time.sleep(0.5)
+auth = [base64.b64decode(line.split()[2]).decode() for m in mails for line in m if line.upper().startswith("AUTH PLAIN ")]
+check(r.get("ok") and any("RCPT TO:<me@example.org>" in line or "rcpt to:<me@example.org>" in line for m in mails for line in m),
+      "email: the stand-in SMTP server got a mail for the receiver (%s)" % r.get("messages"))
+check(any(S in a for a in auth), "email: logged in with the saved password")
+
+env = dict(os.environ, HTTPS_PROXY=base)
+fixed = {
+    "discord": ({"webhook": "https://discord.com/api/webhooks/123456789012345678/" + S}, "discord.com:443"),
+    "telegram": ({"token": "123456789:AAH4" + S, "chat": "987654321"}, "api.telegram.org:443"),
+    "pushover": ({"user": "uQiRzpo4DXghDmr9QzzfQu27cmVRsG", "token": "azGDORePK8gMaC0QOYAMyEEuzJnyUi"}, "api.pushover.net:443"),
+    "slack": ({"webhook": "https://hooks.slack.com/services/" + "/".join(("T1JJ3T3L2", "A1BRTD4RD", "TIiajkdnlazkcOXrIdevi7F9"))}, "hooks.slack.com:443"),
+}
+for service, (values, host) in fixed.items():
+    connects.clear()
+    i = save(service, service, values)
+    code, r = app("test", i, env=env) if i else (1, {})
+    said = json.dumps(r)
+    check(i and host in connects and not r.get("ok"), "%s: Apprise takes the form and would call %s; a refusal is reported" % (service, host))
+    check(S not in said and "azGDORe" not in said and "TIiajkd" not in said, "%s: no secret in the failure text: %s" % (service, str(r.get("messages"))[:120]))
+
+# redirects
+for path, landed, want in (("redir-away", "/stolen", False), ("redir-near", "/landed", True)):
+    seen.clear()
+    i = save("url", path, {"url": "json://127.0.0.1:8099/%s/%s" % (path, S)})
+    code, r = app("test", i)
+    got = any(p == landed for p, _, _ in seen)
+    check(got == want, "%s: %s" % (path, "followed (control)" if want else "not followed to another server"))
+    if not want:
+        check(not r["ok"] and "redirect" in json.dumps(r["messages"]), "and the page says why")
+
+seen.clear()
+i = save("url", "refused", {"url": "json://127.0.0.1:8099/refuse/" + S})
+code, r = app("test", i)
+check(not r["ok"] and r["answers"][0]["status"] == 401 and "no such token" in r["answers"][0]["body"] and S not in json.dumps(r),
+      "the service's own answer is shown, secrets removed: %s" % r["answers"][0]["body"])
+
+raw = subprocess.run([B, "state"], capture_output=True, text=True).stdout
+check(S not in raw, "state never returns a secret")
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+
+for d in json.loads(raw)["destinations"]:
+    app("delete", d["id"])
+
+
+def rss(pid):
+    s = open("/proc/%s/status" % pid).read()
+    return int(s.split("VmRSS:")[1].split()[0])
+
+
+def notify(priority, message):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect("/run/mos-notify.sock")
+    s.sendall(json.dumps({"title": "Disk", "message": message, "priority": priority}).encode())
+    s.close()
+
+
+if real:
+    save("url", "phone", {"url": "json://127.0.0.1:8099/phone"}, levels=("alert", "normal"), enabled=True)
+    save("url", "broken", {"url": "json://127.0.0.1:8099/refuse/" + S}, levels=("alert",), enabled=True)
+    seen.clear()
+    for level in ("normal", "warning", "alert"):
+        notify(level, "message " + level)
+        time.sleep(3)
+    phone = [json.loads(b) for p, _, b in seen if p == "/phone"]
+    check([m["type"] for m in phone] == ["info", "failure"], "mos-notify to the plugin: the chosen levels arrive as %s" % [(m["type"], m["message"]) for m in phone])
+    check(sum(p == "/mos-own" for p, _, _ in seen) == 3, "MOS's own provider got all three")
+    code, st = app("state")
+    d = {x["name"]: x["status"] for x in st["destinations"]}
+    check(d["phone"].get("lastSent") and not d["phone"].get("lastError"), "last sent is shown")
+    check(d["broken"].get("retrying") and "401" in d["broken"].get("lastError", "") and S not in json.dumps(st), "a failed send shows its error and is retried")
+    seen.clear()
+    time.sleep(32)
+    check(sum(p.startswith("/refuse") for p, _, _ in seen) == 1, "one retry after 30 seconds")
+    idle = rss(open("/run/mos-apprise/pid").read())
+    print("MEMORY service idle: %d kB; largest process of a send: %d kB" % (idle, peak))
+    app("stop")
+    seen.clear()
+    notify("alert", "with the plugin dead")
+    time.sleep(2)
+    check(any(p == "/mos-own" for p, _, _ in seen) and not any(p == "/phone" for p, _, _ in seen),
+          "with the plugin's service stopped MOS's own provider still works")
+    code, st = app("state")
+    check(not st["running"], "and the page says the service is not running")
+else:
+    print("SKIPPED the part with mos-notify: no /in/mos-notify")
+
+subprocess.run(["bash", "-c", "source /in/functions; mos_start"], check=True)
+check(app("state")[1]["running"], "mos_start starts the service")
+subprocess.run(["bash", "-c", "source /in/functions; uninstall"], check=True)
+check(not os.path.exists("/boot/config/notify/providers/mos-apprise.json") and os.path.exists("/boot/config/notify/providers/Own.json"),
+      "uninstall removes our provider and no other")
+check(subprocess.run(["pgrep", "-f", "mos-apprise serve"], capture_output=True).returncode != 0 if shutil.which("pgrep") else
+      not any(b"mos-apprise\x00serve" in open(p, "rb").read() for p in glob.glob("/proc/[0-9]*/cmdline") if os.path.exists(p)),
+      "and stops the service")
+print("RESULT", "PASS" if ok else "FAIL")
+raise SystemExit(0 if ok else 1)
