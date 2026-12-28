@@ -302,3 +302,18 @@ func TestDamagedStoreAndLinksAreNotUsed(t *testing.T) {
 		t.Fatal("a link was followed")
 	}
 }
+
+// A field with choices takes each of them and nothing else.
+func TestChoices(t *testing.T) {
+	d := Destination{Service: "email", Values: map[string]string{"host": "smtp.example.com", "from": "a@example.com", "to": "b@example.com"}}
+	for _, v := range []string{"", "starttls", "tls", "none"} {
+		d.Values["security"] = v
+		if _, err := address(d); err != nil {
+			t.Errorf("%q refused: %v", v, err)
+		}
+	}
+	d.Values["security"] = "ssl"
+	if _, err := address(d); err == nil {
+		t.Error("a value that is no choice was taken")
+	}
+}

@@ -1,6 +1,6 @@
 # mos-apprise
 
-A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System for NAS, home servers and homelabs. It sends MOS notifications (alerts, warnings, news) on to Telegram, email, ntfy, Discord, Signal, Matrix, Home Assistant and more than a hundred other services with the [Apprise](https://github.com/caronc/apprise) library.
+A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System for NAS, home servers and homelabs. It sends MOS notifications (alerts, warnings, news) on to Telegram, email, ntfy, Discord, Signal, Matrix, Home Assistant and more than a hundred other services with the [Apprise](https://github.com/caronc/apprise) library ([its list of services](https://appriseit.com/services/)).
 
 It adds to MOS's own notification providers and never replaces them. It needs no Docker and no array, so it can still report when one of them fails.
 
@@ -41,6 +41,10 @@ Remove the plugin in MOS. That removes the `mos-apprise` provider, stops the ser
 
 ## Tested
 
-In containers, with stand-in services and the `mos-notify` program of MOS 0.6.4 on amd64. Not yet tried: installation on a MOS machine, arm64, and delivery through the real outside services.
+In containers, with stand-in services and the `mos-notify` program of MOS 0.6.4 on amd64.
+
+On a MOS 0.6.4 machine: PENDING.
+
+Not yet tried: arm64, and delivery through the real outside services.
 
 MIT licence. The package includes other software; see `/usr/share/doc/mos-apprise/copyright`.

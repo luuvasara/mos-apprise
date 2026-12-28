@@ -72,35 +72,72 @@
       <v-card v-if="form" ref="formCard" class="mb-4">
         <v-card-title class="text-wrap">{{ form.id ? 'Change destination' : 'New destination' }}</v-card-title>
         <v-card-text>
-          <v-select
-            v-model="form.service" :items="state.services" item-title="name" item-value="key" label="Service"
-            :hint="service.note" persistent-hint class="mb-3" @update:model-value="form.values = defaults($event)"
-          />
-          <v-text-field
-            v-model="form.name" label="Name" :placeholder="service.name" hint="Shown here and in failure notices, ex. My phone."
-            persistent-hint maxlength="60" class="mb-3"
-          />
-          <v-text-field
-            v-for="f in service.fields" :key="form.service + f.key" v-model="form.values[f.key]"
-            :label="f.label + (f.optional ? ' (optional)' : '')"
-            :type="f.secret && !shown[f.key] ? 'password' : 'text'"
-            :placeholder="kept(f) ? 'saved; leave empty to keep it' : f.example"
-            :hint="f.hint + ' Ex. ' + f.example + (kept(f) ? ' A saved value is never shown again.' : '')"
-            persistent-hint persistent-placeholder autocomplete="off" class="mb-3"
-            :append-inner-icon="f.secret ? (shown[f.key] ? 'mdi-eye-off' : 'mdi-eye') : undefined"
-            @click:append-inner="shown[f.key] = !shown[f.key]"
-          />
-          <div class="d-flex align-center">
-            <span>Levels to send</span>
-            <Help text="The level MOS gives each message. alert: something failed, ex. a disk. warning: needs a look. normal: ordinary news, ex. a finished job. info: chatter MOS normally keeps to its own page." />
+          <div class="row">
+            <label class="name" for="f-service">Service</label>
+            <div class="control m">
+              <v-select
+                id="f-service" v-model="form.service" :items="state.services" item-title="name" item-value="key"
+                variant="outlined" density="compact" hide-details aria-describedby="f-service-note"
+                @update:model-value="form.values = defaults($event)"
+              />
+              <p id="f-service-note" class="note">{{ service.note }}</p>
+            </div>
           </div>
-          <div class="d-flex flex-wrap ga-2">
-            <v-checkbox v-for="l in state.levels" :key="l" v-model="form.levels" :value="l" :label="l" hide-details density="compact" />
+          <div class="row">
+            <label class="name" for="f-name">Name</label>
+            <div class="control m">
+              <v-text-field
+                id="f-name" v-model="form.name" :placeholder="service.name" variant="outlined" density="compact"
+                hide-details persistent-placeholder maxlength="60" aria-describedby="f-name-note"
+              />
+              <p id="f-name-note" class="note">Shown here and in failure notices, ex. My phone.</p>
+            </div>
           </div>
-          <v-switch
-            v-model="form.enabled" color="primary" hide-details
-            :label="form.enabled ? 'On: messages are sent here' : 'Off: kept, but nothing is sent here'"
-          />
+          <div v-for="f in service.fields" :key="form.service + f.key" class="row">
+            <label class="name" :for="'f-v-' + f.key">{{ f.label + (f.optional ? ' (optional)' : '') }}</label>
+            <div class="control" :class="widthOf(f)">
+              <v-select
+                v-if="f.options" :id="'f-v-' + f.key" v-model="form.values[f.key]" :items="f.options" item-title="label"
+                item-value="value" variant="outlined" density="compact" hide-details :aria-describedby="'f-v-' + f.key + '-note'"
+              />
+              <v-text-field
+                v-else :id="'f-v-' + f.key" v-model="form.values[f.key]"
+                :type="f.secret && !shown[f.key] ? 'password' : 'text'"
+                :placeholder="kept(f) ? 'saved; leave empty to keep it' : f.example"
+                variant="outlined" density="compact" hide-details persistent-placeholder autocomplete="off"
+                :aria-describedby="'f-v-' + f.key + '-note'"
+                :append-inner-icon="f.secret ? (shown[f.key] ? 'mdi-eye-off' : 'mdi-eye') : undefined"
+                @click:append-inner="shown[f.key] = !shown[f.key]"
+              />
+              <p :id="'f-v-' + f.key + '-note'" class="note">
+                {{ f.hint + (f.options ? '' : ' Ex. ' + f.example) + (kept(f) ? ' A saved value is never shown again.' : '') }}
+              </p>
+            </div>
+          </div>
+          <div class="row">
+            <span id="f-levels" class="name">Levels to send</span>
+            <div class="control l">
+              <div class="d-flex flex-wrap ga-2" role="group" aria-labelledby="f-levels" aria-describedby="f-levels-note">
+                <v-checkbox v-for="l in state.levels" :key="l" v-model="form.levels" :value="l" :label="l" hide-details density="compact" />
+              </div>
+              <p id="f-levels-note" class="note">
+                The level MOS gives each message. alert: something failed, ex. a disk. warning: needs a look. normal:
+                ordinary news, ex. a finished job. info: chatter MOS normally keeps to its own page.
+              </p>
+            </div>
+          </div>
+          <div class="row">
+            <label class="name" for="f-enabled">Send here</label>
+            <div class="control m">
+              <v-switch
+                id="f-enabled" v-model="form.enabled" color="primary" hide-details density="compact"
+                aria-describedby="f-enabled-note"
+              />
+              <p id="f-enabled-note" class="note">
+                {{ form.enabled ? 'On: messages are sent here.' : 'Off: kept, but nothing is sent here.' }}
+              </p>
+            </div>
+          </div>
           <p v-if="formError" class="text-error mt-2" role="alert">{{ formError }}</p>
         </v-card-text>
         <v-card-actions>
@@ -155,13 +192,15 @@ function badge(d) {
 }
 const when = (t) => (t ? new Date(t).toLocaleString() : '');
 
-const defaults = (key) => (key === 'ntfy' ? { server: 'https://ntfy.sh' } : {});
+const defaults = (key) => ({ ...({ ntfy: { server: 'https://ntfy.sh' }, email: { security: 'starttls' } }[key]) });
+// A field as wide as what goes into it.
+const widthOf = (f) => (f.key === 'port' ? 'xs' : f.secret ? 'l' : 'm');
 
 function edit(d) {
   formError.value = '';
   Object.keys(shown).forEach((k) => delete shown[k]);
   form.value = d
-    ? { id: d.id, service: d.service, name: d.name, values: { ...d.values }, levels: [...d.levels], enabled: d.enabled }
+    ? { id: d.id, service: d.service, name: d.name, values: { ...defaults(d.service), ...d.values }, levels: [...d.levels], enabled: d.enabled }
     : { id: '', service: state.value.services[0].key, name: '', values: {}, levels: ['warning', 'alert'], enabled: true };
   nextTick(() => formCard.value?.$el.scrollIntoView({ block: 'nearest' }));
 }
@@ -225,3 +264,33 @@ onMounted(() => {
 });
 onUnmounted(() => clearInterval(timer));
 </script>
+
+<style scoped>
+/* One setting a line: name left, field right, the explanation under the field. */
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 19rem) minmax(0, 1fr);
+  gap: 4px 24px;
+  max-width: 62rem;
+  padding: 10px 0;
+  border-bottom: 1px solid color-mix(in srgb, rgb(var(--v-theme-on-surface)) 14%, rgb(var(--v-theme-surface)));
+}
+.name { font-size: 0.875rem; font-weight: 500; line-height: 1.35; padding-top: 11px; overflow-wrap: anywhere; }
+.control { min-width: 0; }
+/* the field is as wide as its content needs; the note under it may be wider */
+.control.xs > .v-input { max-width: 9rem; }
+.control.m > .v-input { max-width: 26rem; }
+.control.l > .v-input { max-width: 36rem; }
+.note {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  margin-top: 4px;
+  max-width: 36rem;
+  overflow-wrap: anywhere;
+  color: color-mix(in srgb, rgb(var(--v-theme-on-surface)) 74%, rgb(var(--v-theme-surface)));
+}
+@media (max-width: 960px) {
+  .row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .name { padding-top: 0; }
+}
+</style>

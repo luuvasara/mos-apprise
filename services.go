@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,13 @@ type Field struct {
 	Example  string `json:"example"`
 	Secret   bool   `json:"secret"`
 	Optional bool   `json:"optional"`
+	// Options, when set, are the only values: the page shows them as a list to pick from.
+	Options []Option `json:"options,omitempty"`
+}
+
+type Option struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 type Service struct {
@@ -66,8 +74,9 @@ var services = []Service{
 	{Key: "email", Name: "Email", Note: "Sends through your mail provider's SMTP server.", Fields: []Field{
 		{Key: "host", Label: "SMTP server", Example: "smtp.example.com", Hint: "Your mail provider's help pages name it under SMTP or outgoing mail."},
 		{Key: "port", Label: "Port", Optional: true, Example: "587", Hint: "Empty means 587 with STARTTLS, 465 with TLS."},
-		{Key: "security", Label: "Encryption", Optional: true, Example: "starttls",
-			Hint: "starttls (port 587, the default), tls (port 465) or none (only for a server in your own network: the password travels in the clear)."},
+		{Key: "security", Label: "Encryption", Optional: true, Example: "STARTTLS",
+			Options: []Option{{"starttls", "STARTTLS (port 587)"}, {"tls", "TLS (port 465)"}, {"none", "None"}},
+			Hint: "STARTTLS is the usual one, TLS is for servers on port 465. None only for a server in your own network: the password then travels in the clear."},
 		{Key: "user", Label: "User name", Optional: true, Example: "nas@example.com", Hint: "Usually the full mail address. Empty if the server asks for no login."},
 		{Key: "password", Label: "Password", Optional: true, Secret: true, Example: "app password",
 			Hint: "Many providers want an app password made for this, not your normal one."},
@@ -81,8 +90,6 @@ var services = []Service{
 				mode = "ssl"
 			case "none":
 				scheme, mode = "mailto", ""
-			default:
-				return "", errors.New("encryption must be starttls, tls or none")
 			}
 			if strings.ContainsAny(v["host"], "/?#@ ") {
 				return "", errors.New("the SMTP server is a name or address only, ex. smtp.example.com")
@@ -224,6 +231,9 @@ func address(d Destination) (string, error) {
 		}
 		if len(v) > 2000 || strings.ContainsAny(v, "\r\n\x00") {
 			return "", fmt.Errorf("%s: %s is too long or has line breaks", s.Name, f.Label)
+		}
+		if v != "" && f.Options != nil && !slices.ContainsFunc(f.Options, func(o Option) bool { return o.Value == v }) {
+			return "", fmt.Errorf("%s: %s is not one of the choices, ex. %s", s.Name, f.Label, f.Options[0].Value)
 		}
 	}
 	return s.build(d.Values)
