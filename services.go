@@ -76,7 +76,7 @@ var services = []Service{
 		{Key: "port", Label: "Port", Optional: true, Example: "587", Hint: "Empty means 587 with STARTTLS, 465 with TLS."},
 		{Key: "security", Label: "Encryption", Optional: true, Example: "STARTTLS",
 			Options: []Option{{"starttls", "STARTTLS (port 587)"}, {"tls", "TLS (port 465)"}, {"none", "None"}},
-			Hint: "STARTTLS is the usual one, TLS is for servers on port 465. None only for a server in your own network: the password then travels in the clear."},
+			Hint:    "STARTTLS is the usual one, TLS is for servers on port 465. None only for a server in your own network: the password then travels in the clear."},
 		{Key: "user", Label: "User name", Optional: true, Example: "nas@example.com", Hint: "Usually the full mail address. Empty if the server asks for no login."},
 		{Key: "password", Label: "Password", Optional: true, Secret: true, Example: "app password",
 			Hint: "Many providers want an app password made for this, not your normal one."},
