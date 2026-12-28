@@ -43,7 +43,7 @@ Remove the plugin in MOS. That removes the `mos-apprise` provider, stops the ser
 
 In containers, with stand-in services and the `mos-notify` program of MOS 0.6.4 on amd64.
 
-On a MOS 0.6.4 test machine (amd64): installed, used, restarted and removed. PENDING: the second lab run.
+On a MOS 0.6.4 test machine (amd64): installed, used, restarted and removed.
 
 Not yet tried: arm64, and delivery through the real outside services.
 
