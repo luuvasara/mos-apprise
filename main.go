@@ -1,5 +1,6 @@
 // mos-apprise forwards MOS notifications to the services Apprise knows. It adds to
-// MOS's own providers and changes none of them.
+// MOS's own providers and changes none of them. It reads the notification log MOS keeps and
+// opens no port.
 //
 // MOS runs it from the plugin page (query) and from the plugin's functions file.
 package main
@@ -61,20 +62,20 @@ func view(d Destination, st map[string]*Status) View {
 	return v
 }
 
-// readyPath is where the service notes its number and port once it listens.
+// readyPath is where the service notes its number once it has read the message log.
 func readyPath() string { return filepath.Join(runDir, "ready") }
 
-func readyNote(pid, port int) string { return fmt.Sprintf("%d %d", pid, port) }
+// problemPath holds why the service did not come up, for the page.
+func problemPath() string { return filepath.Join(runDir, "problem") }
 
-// running is true when our service says it listens on the port. That something answers
-// there is not enough: it can be another program that had the port first.
-func running(port int) bool {
+// running is true when our service says it is reading the message log.
+func running() bool {
 	n, err := pid()
 	if err != nil {
 		return false
 	}
 	b, err := readFile(readyPath(), 64)
-	return err == nil && string(b) == readyNote(n, port)
+	return err == nil && string(b) == strconv.Itoa(n)
 }
 
 // pid is the running service of this program, checked so that a reused number is never hit.
@@ -98,31 +99,55 @@ func pid() (int, error) {
 	return n, nil
 }
 
+// start brings the service up. A failure is told to MOS as a notification of its own:
+// MOS drops the output of a plugin's functions and only says that one "reported an error".
 func start() error {
+	err := launch()
+	if err == nil {
+		if err := os.Remove(problemPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if merr := makeRunDir(); merr == nil {
+		if werr := os.WriteFile(problemPath(), []byte(cut(err.Error(), 500)), 0o600); werr != nil {
+			log.Print(werr)
+		}
+	}
+	if terr := tell("not started", "The Apprise plugin could not start, so it sends nothing: "+err.Error(), "alert"); terr != nil {
+		log.Print("MOS was not told: ", terr)
+	}
+	return err
+}
+
+func launch() error {
 	// one start at a time: two would each launch a service and overwrite the other's number
 	unlock, err := lock("start.lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	s, err := update(func(*Store) error { return nil })
-	if err != nil {
-		return err
+	// after an update from a version that opened a port; a failure here does not keep the
+	// service from starting
+	old := retire()
+	if running() {
+		return old
 	}
-	if running(s.Port) {
-		return nil
+	// one of ours that is not ready, ex. left from before an update
+	if err := stop(); err != nil {
+		return errors.Join(old, err)
 	}
 	if err := os.Remove(readyPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return errors.Join(old, err)
 	}
 	out, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return err
+		return errors.Join(old, err)
 	}
 	defer out.Close()
 	self, err := os.Executable()
 	if err != nil {
-		return err
+		return errors.Join(old, err)
 	}
 	cmd := daemonCommand(self)
 	cmd.Dir = "/"
@@ -130,24 +155,24 @@ func start() error {
 	// its own session and no pipe of the caller, so MOS does not wait for it
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return err
+		return errors.Join(old, err)
 	}
 	if err := os.WriteFile(filepath.Join(runDir, "pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
-		return err
+		return errors.Join(old, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	for range 30 {
+	for range 50 {
 		select {
 		case <-done:
-			return fmt.Errorf("the service stopped at once, ex. because port %d is taken: see %s", s.Port, logFile)
+			return errors.Join(old, fmt.Errorf("the service stopped at once: see %s", logFile))
 		case <-time.After(100 * time.Millisecond):
 		}
-		if running(s.Port) {
-			return nil
+		if running() {
+			return old
 		}
 	}
-	return fmt.Errorf("the service does not answer on port %d: see %s", s.Port, logFile)
+	return errors.Join(old, fmt.Errorf("the service cannot read MOS's message log %s: see %s", messageLog, logFile))
 }
 
 func stop() error {
@@ -170,10 +195,8 @@ func stop() error {
 type State struct {
 	Services []Service `json:"services"`
 	Levels   []string  `json:"levels"`
-	Port     int       `json:"port"`
 	Running  bool      `json:"running"`
-	Provider string    `json:"provider"` // connected, off, missing, foreign
-	Sends    []string  `json:"mosLevels"`
+	Problem  string    `json:"problem"` // why the last start failed
 	Dests    []View    `json:"destinations"`
 }
 
@@ -190,21 +213,11 @@ func state() (State, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return State{}, err
 	}
-	out := State{Services: services, Levels: levels, Port: s.Port, Running: running(s.Port), Provider: "missing", Sends: []string{}, Dests: []View{}}
-	p, found, ours, err := current()
-	if err != nil {
-		return State{}, err
-	}
-	switch {
-	case found && !ours:
-		out.Provider = "foreign"
-	case found && (p.Token != s.Token || p.URL != wanted(s).URL):
-		out.Provider = "missing"
-	case found && !p.Enabled:
-		out.Provider = "off"
-	case found:
-		out.Provider = "connected"
-		out.Sends = p.Levels
+	out := State{Services: services, Levels: levels, Running: running(), Dests: []View{}}
+	if !out.Running {
+		if b, err := readFile(problemPath(), 4<<10); err == nil {
+			out.Problem = string(b)
+		}
 	}
 	for _, d := range s.Destinations {
 		out.Dests = append(out.Dests, view(d, st))
@@ -344,31 +357,6 @@ func test(id string) (Result, error) {
 	return r, nil
 }
 
-func setup() error {
-	if err := start(); err != nil {
-		return err
-	}
-	s, err := loadStore()
-	if err != nil {
-		return err
-	}
-	return connect(s)
-}
-
-func setPort(v string) error {
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 1024 || n > 65535 {
-		return errors.New("the port is a number from 1024 to 65535, ex. 8971")
-	}
-	if err := stop(); err != nil {
-		return err
-	}
-	if _, err := update(func(s *Store) error { s.Port = n; return nil }); err != nil {
-		return err
-	}
-	return setup()
-}
-
 func run(args []string) (any, error) {
 	cmd, arg := "", ""
 	if len(args) > 0 {
@@ -394,18 +382,14 @@ func run(args []string) (any, error) {
 		return done(remove(arg))
 	case "test":
 		return test(arg)
-	case "setup":
-		return done(setup())
-	case "start":
+	case "setup", "start":
 		return done(start())
 	case "stop":
 		return done(stop())
-	case "port":
-		return done(setPort(arg))
 	case "remove":
-		return done(errors.Join(disconnect(), stop()))
+		return done(errors.Join(retire(), stop()))
 	}
-	return nil, errors.New("usage: mos-apprise state|prepare|apply|delete ID|test ID|setup|start|stop|port N|remove|serve")
+	return nil, errors.New("usage: mos-apprise state|prepare|apply|delete ID|test ID|setup|start|stop|remove|serve")
 }
 
 func main() {

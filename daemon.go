@@ -1,15 +1,14 @@
 package main
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -151,7 +150,7 @@ func (d *daemon) one(id string, q chan Message, m Message) {
 }
 
 // notice tells MOS that a destination failed, so it shows on MOS's own page and goes to
-// MOS's own providers. It is marked so that it never comes back here.
+// MOS's own providers.
 func (d *daemon) notice(x Destination, why string) {
 	d.mu.Lock()
 	recent := time.Since(d.noticed[x.ID]) < noticeEvery
@@ -162,77 +161,75 @@ func (d *daemon) notice(x Destination, why string) {
 	if recent {
 		return
 	}
-	// mos-notify reads at most 1024 bytes of a message
 	text := fmt.Sprintf("Could not send to %s after %d tries. %s See Plugins, Apprise.", cut(x.Name, 60), len(retryAfter)+1, why)
+	if err := tell("delivery failed", text, "warning"); err != nil {
+		log.Print("MOS was not told: ", err)
+	}
+}
+
+// tell sends MOS a notification of our own, marked so that it never comes back here.
+func tell(title, text, priority string) error {
+	// mos-notify reads at most 1024 bytes of a message
 	var b []byte
 	for n := 600; ; n -= 100 {
-		b, _ = json.Marshal(map[string]string{"title": noticeMark + "delivery failed", "message": cut(text, n), "priority": "warning"})
+		b, _ = json.Marshal(map[string]string{"title": noticeMark + title, "message": cut(text, n), "priority": priority})
 		if len(b) <= 1000 || n <= 100 {
 			break
 		}
 	}
 	c, err := net.DialTimeout("unix", notifySocket, 5*time.Second)
 	if err != nil {
-		log.Print("MOS was not told: ", err)
-		return
+		return err
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := c.Write(b); err != nil {
-		log.Print("MOS was not told: ", err)
-	}
+	_, err = c.Write(b)
+	return err
 }
 
-// ServeHTTP takes what MOS's provider posts. It answers at once: mos-notify waits
-// without a time limit.
-func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s, err := loadStore()
-	if err != nil {
-		log.Print(err)
-		http.Error(w, "store not readable", http.StatusInternalServerError)
-		return
-	}
-	got := []byte(r.Header.Get("Authorization"))
-	if s.Token == "" || subtle.ConstantTimeCompare(got, []byte("Bearer "+s.Token)) != 1 {
-		http.Error(w, "wrong or missing token", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodPost || r.URL.Path != providerPath {
-		http.NotFound(w, r)
-		return
-	}
-	var m Message
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&m); err != nil || m.Body == "" {
-		http.Error(w, "expected JSON with title, body and level", http.StatusBadRequest)
-		return
-	}
-	d.accept(s, m)
-	w.WriteHeader(http.StatusAccepted)
-}
-
-// serve runs the service until it is told to stop. It listens on this machine only.
+// serve runs the service until it is told to stop: it reads MOS's message log and opens
+// no port.
 func serve() error {
-	s, err := loadStore()
-	if err != nil {
-		return err
-	}
 	unlock, err := lock("serve.lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.Port))
-	if err != nil {
-		return err
-	}
 	d := newDaemon()
 	if err := writeFile(statusPath(), d.status); err != nil {
 		return err
 	}
-	// only now: the port is ours
-	if err := os.WriteFile(readyPath(), []byte(readyNote(os.Getpid(), s.Port)), 0o600); err != nil {
-		return err
+	w := newWatcher()
+	ready, last := false, ""
+	for ; ; time.Sleep(pollEvery) {
+		msgs, err := w.poll()
+		if err != nil {
+			// said once, not every second
+			if err.Error() != last {
+				log.Print(err)
+				last = err.Error()
+			}
+			continue
+		}
+		last = ""
+		if len(msgs) > 0 {
+			s, err := loadStore()
+			if err != nil {
+				log.Print(err)
+			}
+			for _, m := range msgs {
+				d.accept(s, m)
+			}
+		}
+		if err := w.keep(); err != nil {
+			log.Print("what was seen is not noted: ", err)
+		}
+		// only now is nothing that arrives missed
+		if !ready {
+			if err := os.WriteFile(readyPath(), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+				return err
+			}
+			ready = true
+		}
 	}
-	srv := &http.Server{Handler: d, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
-	return srv.Serve(l)
 }

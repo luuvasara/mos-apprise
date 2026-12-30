@@ -4,12 +4,9 @@ import (
 	"encoding/json"
 	"log"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,6 +25,9 @@ func sandbox(t *testing.T) string {
 	python, sender = "/bin/sh", filepath.Join(dir, "send.sh")
 	notifySocket = filepath.Join(dir, "notify.sock")
 	restartNotify = func() error { return nil }
+	messageLog = filepath.Join(dir, "notifications.json")
+	logFile = filepath.Join(dir, "log")
+	pollEvery, maxAge = 10*time.Millisecond, 10*time.Minute
 	retryAfter = []time.Duration{time.Millisecond, time.Millisecond}
 	noticeEvery = time.Hour
 	// python is called as "python -I -B sender"; sh takes -I no better than a script would
@@ -159,15 +159,6 @@ func TestEveryServiceBuildsFromItsExamples(t *testing.T) {
 	}
 }
 
-func post(d *daemon, token, level, title string) int {
-	b, _ := json.Marshal(Message{Title: title, Body: "disk 3", Level: level})
-	r := httptest.NewRequest(http.MethodPost, providerPath, strings.NewReader(string(b)))
-	r.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	d.ServeHTTP(w, r)
-	return w.Code
-}
-
 func wait(t *testing.T, what string, ok func() bool) {
 	for range 500 {
 		if ok() {
@@ -187,20 +178,92 @@ func (d *daemon) get(id string) Status {
 	return *d.status[id]
 }
 
-func TestDaemonNeedsTheTokenAndHonoursLevels(t *testing.T) {
+// logged writes the message log as mos-notify does; an age is how old the entry says it is.
+func logged(t *testing.T, entries ...map[string]any) {
+	all := []map[string]any{}
+	for i, e := range entries {
+		full := map[string]any{"id": i + 1, "title": "host - Disk", "priority": "alert", "read": false,
+			"timestamp": time.Now().Format(time.RFC3339Nano)}
+		for k, v := range e {
+			full[k] = v
+		}
+		all = append(all, full)
+	}
+	b, err := json.Marshal(all)
+	must(t, err)
+	write(t, messageLog, string(b), 0o644)
+}
+
+func bodies(t *testing.T, w *watcher) string {
+	msgs, err := w.poll()
+	must(t, err)
+	var out []string
+	for _, m := range msgs {
+		out = append(out, m.Body+"/"+m.Level)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestOnlyNewEntriesOfTheLogAreSent(t *testing.T) {
+	sandbox(t)
+	stamp := time.Now().Format(time.RFC3339Nano)
+	old := map[string]any{"message": "old", "timestamp": stamp}
+	one := map[string]any{"message": "one", "priority": "warning", "timestamp": stamp}
+	w := newWatcher()
+	logged(t, old)
+	if got := bodies(t, w); got != "" {
+		t.Fatalf("what was there at the start was sent: %s", got)
+	}
+	logged(t, old, one)
+	if got := bodies(t, w); got != "one/warning" {
+		t.Fatalf("new entry: %q", got)
+	}
+	// marked as read on MOS's page: the same entry
+	read := map[string]any{"message": "old", "timestamp": stamp, "read": true}
+	logged(t, read, one, map[string]any{"message": "stale", "timestamp": time.Now().Add(-time.Hour).Format(time.RFC3339Nano)})
+	if got := bodies(t, w); got != "" {
+		t.Fatalf("sent again, or an entry of an hour ago: %s", got)
+	}
+	// half written, as while mos-notify rewrites it
+	write(t, messageLog, `[{"id":1,"mess`, 0o644)
+	if _, err := w.poll(); err == nil {
+		t.Fatal("half a file was taken")
+	}
+	logged(t, read, one, map[string]any{"message": "two"})
+	if got := bodies(t, w); got != "two/alert" {
+		t.Fatalf("after half a file: %q", got)
+	}
+	// what came while the service was down is sent when it is back, once
+	must(t, w.keep())
+	logged(t, read, one, map[string]any{"message": "two"}, map[string]any{"message": "while down"})
+	again := newWatcher()
+	if got := bodies(t, again); !strings.Contains(got, "while down/alert") || strings.Contains(got, "one/") {
+		t.Fatalf("after a restart of the service: %q", got)
+	}
+}
+
+// A server that has no log yet: the first message ever is sent.
+func TestFirstMessageOfANewLog(t *testing.T) {
+	sandbox(t)
+	w := newWatcher()
+	if got := bodies(t, w); got != "" {
+		t.Fatal(got)
+	}
+	logged(t, map[string]any{"message": "first"})
+	if got := bodies(t, w); got != "first/alert" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestLevelsAndOwnNotices(t *testing.T) {
 	dir := sandbox(t)
 	must(t, save(ntfy("alert")))
 	s, err := loadStore()
 	must(t, err)
 	d := newDaemon()
-	if c := post(d, "wrong", "alert", "x"); c != http.StatusUnauthorized {
-		t.Fatalf("wrong token: %d", c)
-	}
-	if c := post(d, s.Token, "normal", "x"); c != http.StatusAccepted {
-		t.Fatal(c)
-	}
-	post(d, s.Token, "alert", "host - "+noticeMark+"delivery failed")
-	post(d, s.Token, "alert", "x")
+	d.accept(s, Message{Title: "x", Body: "b", Level: "normal"})
+	d.accept(s, Message{Title: "host - " + noticeMark + "delivery failed", Body: "b", Level: "alert"})
+	d.accept(s, Message{Title: "x", Body: "b", Level: "alert"})
 	id := s.Destinations[0].ID
 	wait(t, "a send", func() bool { return d.get(id).LastSent != "" })
 	if n := jobs(dir); n != 1 {
@@ -232,8 +295,8 @@ func TestRetriesAreLimitedAndMOSIsToldOnce(t *testing.T) {
 	answer(t, dir, Result{Messages: []string{strings.Repeat("\"broken\" ", 90) + "tk_supersecret99"}})
 	s, _ := loadStore()
 	d := newDaemon()
-	post(d, s.Token, "alert", "one")
-	post(d, s.Token, "alert", "two")
+	d.accept(s, Message{Title: "one", Body: "disk 3", Level: "alert"})
+	d.accept(s, Message{Title: "two", Body: "disk 3", Level: "alert"})
 	id := s.Destinations[0].ID
 	wait(t, "both to fail", func() bool { return jobs(dir) == 6 && !d.get(id).Retrying && d.get(id).Waiting == 0 })
 	time.Sleep(100 * time.Millisecond)
@@ -252,43 +315,36 @@ func TestRetriesAreLimitedAndMOSIsToldOnce(t *testing.T) {
 	}
 }
 
-func TestProviderIsOursOrLeftAlone(t *testing.T) {
-	sandbox(t)
-	restarts := 0
-	restartNotify = func() error { restarts++; return nil }
-	s, err := update(func(*Store) error { return nil })
-	must(t, err)
-	must(t, connect(s))
-	must(t, connect(s))
-	if restarts != 1 {
-		t.Fatalf("%d restarts; an unchanged provider must not restart MOS's service", restarts)
-	}
-	p, _, ours, err := current()
-	must(t, err)
-	if !ours || !slices.Contains(p.Levels, "info") {
-		t.Fatalf("%+v", p)
-	}
-	// what the admin chose on MOS's page stays
-	p.Enabled, p.Levels = false, []string{"alert"}
-	must(t, writeFile(providerFile(), p))
-	s.Port = 9999
-	must(t, connect(s))
-	p, _, _, _ = current()
-	if p.Enabled || len(p.Levels) != 1 || !strings.Contains(p.URL, ":9999/") {
-		t.Fatalf("%+v", p)
-	}
-	must(t, disconnect())
-	if _, found, _, _ := current(); found {
-		t.Fatal("still there")
-	}
-	foreign := `{"url":"http://apprise.lan:8000/notify/x","enabled":true}`
-	write(t, providerFile(), foreign, 0o644)
-	if err := connect(s); err == nil {
-		t.Fatal("someone else's provider was overwritten")
-	}
-	must(t, disconnect())
-	if b, _ := os.ReadFile(providerFile()); string(b) != foreign {
-		t.Fatal("someone else's provider was touched")
+// The provider of an earlier version, on whatever port it had, is taken away; what was
+// switched off or filtered on MOS's page stays so.
+func TestOldProviderIsRetired(t *testing.T) {
+	for name, c := range map[string]struct {
+		provider        string
+		levels          string
+		enabled, remove bool
+	}{
+		"on port 8971":  {`{"enabled":true,"url":"http://127.0.0.1:8971/mos-apprise/notify","levels":["info","normal","warning","alert"]}`, "warning alert", true, true},
+		"moved by hand": {`{"enabled":true,"url":"http://127.0.0.1:8979/mos-apprise/notify","levels":["alert"]}`, "alert", true, true},
+		"switched off":  {`{"enabled":false,"url":"http://127.0.0.1:8971/mos-apprise/notify","levels":["alert"]}`, "alert", false, true},
+		"nothing left":  {`{"enabled":true,"url":"http://127.0.0.1:8971/mos-apprise/notify","levels":["info"]}`, "", false, true},
+		"someone's own": {`{"enabled":false,"url":"http://apprise.lan:8000/notify/x","levels":["info"]}`, "warning alert", true, false},
+	} {
+		sandbox(t)
+		restarts := 0
+		restartNotify = func() error { restarts++; return nil }
+		must(t, save(ntfy("warning", "alert")))
+		must(t, os.MkdirAll(providerDir, 0o755))
+		write(t, providerFile(), c.provider, 0o644)
+		must(t, retire())
+		must(t, retire())
+		d := first(t)
+		if got := strings.Join(d.Levels, " "); got != c.levels || d.Enabled != c.enabled {
+			t.Errorf("%s: levels %q, on %v", name, got, d.Enabled)
+		}
+		_, err := os.Stat(providerFile())
+		if removed := err != nil; removed != c.remove || (restarts == 1) != c.remove {
+			t.Errorf("%s: removed %v, restarts %d", name, removed, restarts)
+		}
 	}
 }
 
@@ -323,7 +379,7 @@ func TestChoices(t *testing.T) {
 }
 
 // TestMain lets the test program stand in for the service: started under the name
-// mos-apprise it serves, or with APPRISE_TEST_IDLE only waits without listening.
+// mos-apprise it serves, or with APPRISE_TEST_IDLE only waits without reading anything.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "mos-apprise" && len(os.Args) > 1 && os.Args[1] == "serve" {
 		if os.Getenv("APPRISE_TEST_IDLE") != "" {
@@ -332,6 +388,7 @@ func TestMain(m *testing.M) {
 		}
 		dir := os.Getenv("APPRISE_TEST_DIR")
 		storeDir, runDir = filepath.Join(dir, "store"), filepath.Join(dir, "run")
+		messageLog, pollEvery = filepath.Join(dir, "notifications.json"), 10*time.Millisecond
 		log.Fatal(serve())
 	}
 	os.Exit(m.Run())
@@ -346,17 +403,9 @@ func asService(env ...string) func(string) *exec.Cmd {
 	}
 }
 
-func freePort(t *testing.T) (net.Listener, int) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	return l, l.Addr().(*net.TCPAddr).Port
-}
-
-// Something else answering on the port does not make our service ready.
-func TestAnotherProgramOnThePortIsNotReady(t *testing.T) {
+// A process of ours that does not read the log yet is not ready.
+func TestNotReadyUntilTheServiceSaysSo(t *testing.T) {
 	dir := sandbox(t)
-	l, port := freePort(t)
-	defer l.Close()
 	self, err := os.Executable()
 	must(t, err)
 	idle := asService("APPRISE_TEST_IDLE=1")(self)
@@ -364,12 +413,11 @@ func TestAnotherProgramOnThePortIsNotReady(t *testing.T) {
 	defer func() { idle.Process.Kill(); idle.Wait() }()
 	write(t, filepath.Join(dir, "run", "pid"), strconv.Itoa(idle.Process.Pid), 0o600)
 	wait(t, "the stand-in", func() bool { n, _ := pid(); return n == idle.Process.Pid })
-	if running(port) {
-		t.Fatal("taken for ready although it does not listen")
+	if running() {
+		t.Fatal("taken for ready")
 	}
 }
 
-// launched lists the services of the test that owns dir, never those of another run.
 func launched(t *testing.T, dir string) []int {
 	var out []int
 	all, err := filepath.Glob("/proc/[0-9]*/cmdline")
@@ -391,11 +439,7 @@ func launched(t *testing.T, dir string) []int {
 // Starts that come at the same time launch one service between them.
 func TestStartsAtOnceLaunchOneService(t *testing.T) {
 	dir := sandbox(t)
-	l, port := freePort(t)
-	must(t, l.Close())
-	_, err := update(func(s *Store) error { s.Port = port; return nil })
-	must(t, err)
-	logFile, daemonCommand = filepath.Join(dir, "log"), asService("APPRISE_TEST_DIR="+dir)
+	daemonCommand = asService("APPRISE_TEST_DIR=" + dir)
 	t.Cleanup(func() {
 		for _, n := range launched(t, dir) {
 			syscall.Kill(n, syscall.SIGKILL)
@@ -418,7 +462,7 @@ func TestStartsAtOnceLaunchOneService(t *testing.T) {
 	if n := launched(t, dir); len(n) != 1 {
 		t.Errorf("%d services run", len(n))
 	}
-	if !running(port) {
+	if !running() {
 		t.Error("the service is not ready")
 	}
 	must(t, stop())
@@ -441,6 +485,47 @@ func TestShortAndDottedSecretsAreRemoved(t *testing.T) {
 		if strings.Contains(got, c.secret) || !strings.Contains(got, "example.org") {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+// What went wrong at a start reaches the user: a notification, and the page.
+func TestAFailedStartIsTold(t *testing.T) {
+	dir := sandbox(t)
+	l, err := net.Listen("unix", notifySocket)
+	must(t, err)
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		b := make([]byte, 4096)
+		n, _ := c.Read(b)
+		got <- string(b[:n])
+		c.Close()
+	}()
+	daemonCommand = asService("APPRISE_TEST_DIR=" + dir)
+	write(t, messageLog, "{broken", 0o644)
+	err = start()
+	for _, n := range launched(t, dir) {
+		syscall.Kill(n, syscall.SIGKILL)
+	}
+	if err == nil {
+		t.Fatal("started although it cannot read the log")
+	}
+	select {
+	case n := <-got:
+		if !strings.Contains(n, noticeMark+"not started") || !strings.Contains(n, "notifications.json") || !strings.Contains(n, `"alert"`) {
+			t.Errorf("notification: %s", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("MOS was not told")
+	}
+	b, err := os.ReadFile(problemPath())
+	must(t, err)
+	if !strings.Contains(string(b), "notifications.json") {
+		t.Errorf("the page gets %s", b)
 	}
 }
 

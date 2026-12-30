@@ -17,10 +17,7 @@ var (
 	runDir   = "/run/mos-apprise"               // memory: gone at a restart of the server
 )
 
-const (
-	maxDestinations = 20
-	defaultPort     = 8971
-)
+const maxDestinations = 20
 
 type Destination struct {
 	ID      string            `json:"id"`
@@ -32,8 +29,6 @@ type Destination struct {
 }
 
 type Store struct {
-	Port         int           `json:"port"`
-	Token        string        `json:"token"` // what MOS shows to the service on 127.0.0.1
 	Destinations []Destination `json:"destinations"`
 }
 
@@ -94,7 +89,7 @@ func writeFile(path string, v any) error {
 // loadStore gives an empty store when there is none yet; a damaged one is an error,
 // so that it is never overwritten with an empty one.
 func loadStore() (Store, error) {
-	s := Store{Port: defaultPort}
+	s := Store{}
 	b, err := readFile(storePath(), 1<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -121,9 +116,6 @@ func update(change func(*Store) error) (Store, error) {
 	defer unlock()
 	if s, err = loadStore(); err != nil {
 		return s, err
-	}
-	if s.Token == "" {
-		s.Token = randomHex(24)
 	}
 	if err := change(&s); err != nil {
 		return s, err

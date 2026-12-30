@@ -18,24 +18,8 @@
     <template v-if="state">
       <v-alert v-if="!state.running" type="error" variant="tonal" class="mb-4">
         <p class="mb-2">The service of this plugin is not running, so nothing is sent from here. MOS's own providers are not affected.</p>
+        <p v-if="state.problem" class="mb-2">The last start failed: {{ state.problem }}</p>
         <v-btn size="small" :loading="busy" @click="act('start')">Start it</v-btn>
-      </v-alert>
-      <v-alert v-if="state.provider === 'missing'" type="warning" variant="tonal" class="mb-4">
-        <p class="mb-2">MOS does not send its notifications to this plugin: the provider mos-apprise is not there or points elsewhere.</p>
-        <v-btn size="small" :loading="busy" @click="act('setup')">Connect</v-btn>
-      </v-alert>
-      <v-alert v-if="state.provider === 'off'" type="warning" variant="tonal" class="mb-4">
-        The provider mos-apprise is switched off on MOS's notifications page (Settings, Notifications). Switch it on
-        there to get messages here.
-      </v-alert>
-      <v-alert v-if="state.provider === 'foreign'" type="error" variant="tonal" class="mb-4">
-        A provider called mos-apprise exists that this plugin did not make. It was left alone. Rename or delete it on
-        MOS's notifications page, then press Connect.
-        <div class="mt-2"><v-btn size="small" :loading="busy" @click="act('setup')">Connect</v-btn></div>
-      </v-alert>
-      <v-alert v-if="held.length" type="info" variant="tonal" class="mb-4">
-        MOS's notifications page lets only {{ state.mosLevels.join(', ') }} through to this plugin, so
-        {{ held.join(', ') }} never arrives here. Change it at Settings, Notifications, mos-apprise.
       </v-alert>
 
       <v-card v-for="d in state.destinations" :key="d.id" class="mb-3" variant="outlined">
@@ -150,8 +134,8 @@
         A failed send is tried again after 30 seconds, 2 minutes and 10 minutes. Then MOS gets a warning, which also goes
         to MOS's own providers, at most once an hour per destination. Waiting messages and the last sent and error times
         are kept in memory and are empty after a restart. The saved destinations, secrets included, are in
-        /boot/optional/plugins/apprise, unencrypted, like MOS's own provider files. The service listens on
-        127.0.0.1:{{ state.port }} only.
+        /boot/optional/plugins/apprise, unencrypted, like MOS's own provider files. The plugin opens no network
+        port, so it can never take one that a container needs: it reads the notification log that MOS itself keeps.
       </p>
     </template>
     <v-progress-circular v-else-if="!error" indeterminate aria-label="Loading" />
@@ -178,11 +162,6 @@ const serviceOf = (key) => state.value.services.find((s) => s.key === key);
 const service = computed(() => serviceOf(form.value.service));
 const old = computed(() => state.value.destinations.find((d) => d.id === form.value.id));
 const kept = (f) => f.secret && old.value?.service === form.value.service && old.value.set.includes(f.key);
-const held = computed(() => {
-  if (state.value.provider !== 'connected') return [];
-  const wanted = new Set(state.value.destinations.filter((d) => d.enabled).flatMap((d) => d.levels));
-  return [...wanted].filter((l) => !state.value.mosLevels.includes(l));
-});
 
 function badge(d) {
   if (!d.enabled) return { label: 'off', color: undefined, help: 'Kept, but nothing is sent here.' };

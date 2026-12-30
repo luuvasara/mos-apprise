@@ -104,6 +104,7 @@ threading.Thread(target=smtp, args=(mail,), daemon=True).start()
 
 B = "/usr/bin/plugins/mos-apprise"
 real = os.path.exists("/in/mos-notify")
+OLD = "/boot/config/notify/providers/mos-apprise.json"
 os.makedirs("/boot/config/notify/providers", exist_ok=True)
 os.makedirs("/etc/init.d", exist_ok=True)
 with open("/etc/init.d/notify", "w") as f:
@@ -137,11 +138,35 @@ def save(service, name, values, levels=("alert", "warning", "normal"), enabled=F
 
 subprocess.run(["bash", "-c", "source /in/functions; install"], check=True)
 code, st = app("state")
-check(st["running"] and st["provider"] == "connected", "install starts the service and connects the provider")
-prov = json.load(open("/boot/config/notify/providers/mos-apprise.json"))
-check(prov["url"] == "http://127.0.0.1:8971/mos-apprise/notify" and len(prov["token"]) == 48, "provider points at the loopback address with a secret")
-ss = open("/proc/net/tcp").read()
-check("0100007F:230B 00000000:0000 0A" in ss and "00000000:230B 00000000:0000 0A" not in ss, "the service listens on 127.0.0.1 only")
+check(st["running"] and not st["problem"], "install starts the service")
+check(not os.path.exists(OLD), "and adds no provider to MOS")
+
+
+def listening(pid):
+    """local addresses of the network sockets a process holds"""
+    held = set()
+    for fd in glob.glob("/proc/%s/fd/*" % pid):
+        try:
+            link = os.readlink(fd)
+        except OSError:
+            continue
+        if link.startswith("socket:["):
+            held.add(link[8:-1])
+    out = []
+    for table in ("/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6"):
+        out += [line.split()[1] for line in open(table).readlines()[1:] if line.split()[9] in held]
+    return out
+
+
+service = open("/run/mos-apprise/pid").read()
+check(listening(service) == [], "the service opens no port: %s" % listening(service))
+# port 8971, Frigate's, held by somebody else: nothing to us
+frigate = socket.create_server(("0.0.0.0", 8971))
+app("stop")
+code, st = app("start")
+check(st.get("running"), "starts while another program holds port 8971")
+check(listening(os.getpid()) != [], "control: a held port is seen by that look")
+frigate.close()
 
 # every form against a stand-in
 base = "http://127.0.0.1:8099"
@@ -229,6 +254,10 @@ def notify(priority, message):
 if real:
     save("url", "phone", {"url": "json://127.0.0.1:8099/phone"}, levels=("alert", "normal"), enabled=True)
     save("url", "broken", {"url": "json://127.0.0.1:8099/refuse/" + S}, levels=("alert",), enabled=True)
+    app("stop")
+    # mos-notify with MOS's own provider, as on a server
+    subprocess.run(["/etc/init.d/notify"], check=True)
+    app("start")
     seen.clear()
     for level in ("normal", "warning", "alert"):
         notify(level, "message " + level)
@@ -258,9 +287,17 @@ else:
 
 subprocess.run(["bash", "-c", "source /in/functions; mos_start"], check=True)
 check(app("state")[1]["running"], "mos_start starts the service")
+# the update from 0.1: its provider, here on a port changed by hand and with only alerts let through
+json.dump({"enabled": True, "url": "http://127.0.0.1:8979/mos-apprise/notify", "token": "x", "levels": ["alert"]}, open(OLD, "w"))
+save("url", "from-before", {"url": "json://127.0.0.1:8099/before"}, levels=("alert", "normal"), enabled=True)
+subprocess.run(["bash", "-c", "source /in/functions; plugin_update"], check=True)
+code, st = app("state")
+d = [x for x in st["destinations"] if x["name"] == "from-before"][0]
+check(st["running"] and not os.path.exists(OLD) and d["levels"] == ["alert"] and d["enabled"],
+      "the update takes the old provider away and keeps its level filter: %s" % d["levels"])
 subprocess.run(["bash", "-c", "source /in/functions; uninstall"], check=True)
-check(not os.path.exists("/boot/config/notify/providers/mos-apprise.json") and os.path.exists("/boot/config/notify/providers/Own.json"),
-      "uninstall removes our provider and no other")
+check(os.path.exists("/boot/config/notify/providers/Own.json") and not os.path.exists("/run/mos-apprise"),
+      "uninstall removes what is ours and no provider of another")
 check(subprocess.run(["pgrep", "-f", "mos-apprise serve"], capture_output=True).returncode != 0 if shutil.which("pgrep") else
       not any(b"mos-apprise\x00serve" in open(p, "rb").read() for p in glob.glob("/proc/[0-9]*/cmdline") if os.path.exists(p)),
       "and stops the service")
