@@ -30,6 +30,7 @@ func sandbox(t *testing.T) string {
 	pollEvery, maxAge = 10*time.Millisecond, 10*time.Minute
 	retryAfter = []time.Duration{time.Millisecond, time.Millisecond}
 	noticeEvery = time.Hour
+	testWait, faultAfter = time.Second, 10*time.Second
 	// python is called as "python -I -B sender"; sh takes -I no better than a script would
 	stub := filepath.Join(dir, "python")
 	write(t, stub, "#!/bin/sh\nexec /bin/sh \"$3\"\n", 0o755)
@@ -389,6 +390,12 @@ func TestMain(m *testing.M) {
 		dir := os.Getenv("APPRISE_TEST_DIR")
 		storeDir, runDir = filepath.Join(dir, "store"), filepath.Join(dir, "run")
 		messageLog, pollEvery = filepath.Join(dir, "notifications.json"), 10*time.Millisecond
+		python, sender = filepath.Join(dir, "python"), filepath.Join(dir, "send.sh")
+		notifySocket = filepath.Join(dir, "notify.sock")
+		retryAfter = []time.Duration{time.Millisecond, time.Millisecond}
+		if v := os.Getenv("APPRISE_TEST_FAULT"); v != "" {
+			faultAfter, _ = time.ParseDuration(v)
+		}
 		log.Fatal(serve())
 	}
 	os.Exit(m.Run())
@@ -490,7 +497,7 @@ func TestShortAndDottedSecretsAreRemoved(t *testing.T) {
 
 // What went wrong at a start reaches the user: a notification, and the page.
 func TestAFailedStartIsTold(t *testing.T) {
-	dir := sandbox(t)
+	sandbox(t)
 	l, err := net.Listen("unix", notifySocket)
 	must(t, err)
 	defer l.Close()
@@ -505,18 +512,14 @@ func TestAFailedStartIsTold(t *testing.T) {
 		got <- string(b[:n])
 		c.Close()
 	}()
-	daemonCommand = asService("APPRISE_TEST_DIR=" + dir)
-	write(t, messageLog, "{broken", 0o644)
+	daemonCommand = func(string) *exec.Cmd { return exec.Command("false") }
 	err = start()
-	for _, n := range launched(t, dir) {
-		syscall.Kill(n, syscall.SIGKILL)
-	}
 	if err == nil {
-		t.Fatal("started although it cannot read the log")
+		t.Fatal("a service that ends at once was taken for started")
 	}
 	select {
 	case n := <-got:
-		if !strings.Contains(n, noticeMark+"not started") || !strings.Contains(n, "notifications.json") || !strings.Contains(n, `"alert"`) {
+		if !strings.Contains(n, noticeMark+"not started") || !strings.Contains(n, "stopped at once") || !strings.Contains(n, `"alert"`) {
 			t.Errorf("notification: %s", n)
 		}
 	case <-time.After(5 * time.Second):
@@ -524,7 +527,7 @@ func TestAFailedStartIsTold(t *testing.T) {
 	}
 	b, err := os.ReadFile(problemPath())
 	must(t, err)
-	if !strings.Contains(string(b), "notifications.json") {
+	if !strings.Contains(string(b), "stopped at once") {
 		t.Errorf("the page gets %s", b)
 	}
 }

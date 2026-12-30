@@ -14,11 +14,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 var levels = []string{"info", "normal", "warning", "alert"}
@@ -109,6 +111,16 @@ func start() error {
 		}
 		return nil
 	}
+	if running() {
+		// only the old provider could not be taken away: notifications are sent
+		if err := os.Remove(problemPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Print(err)
+		}
+		if terr := tell("old provider", "The Apprise plugin runs and sends, but could not take away the provider of its old version and tries again at the next start: "+err.Error(), "warning"); terr != nil {
+			log.Print("MOS was not told: ", terr)
+		}
+		return err
+	}
 	if merr := makeRunDir(); merr == nil {
 		if werr := os.WriteFile(problemPath(), []byte(cut(err.Error(), 500)), 0o600); werr != nil {
 			log.Print(werr)
@@ -158,7 +170,10 @@ func launch() error {
 		return errors.Join(old, err)
 	}
 	if err := os.WriteFile(filepath.Join(runDir, "pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
-		return errors.Join(old, err)
+		// without its number nothing could stop it, and the next start would add a second one
+		kerr := cmd.Process.Kill()
+		cmd.Wait() // its own end is all there is to learn
+		return errors.Join(old, err, kerr)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -172,7 +187,7 @@ func launch() error {
 			return old
 		}
 	}
-	return errors.Join(old, fmt.Errorf("the service cannot read MOS's message log %s: see %s", messageLog, logFile))
+	return errors.Join(old, fmt.Errorf("the service did not come up: see %s", logFile))
 }
 
 func stop() error {
@@ -197,6 +212,7 @@ type State struct {
 	Levels   []string  `json:"levels"`
 	Running  bool      `json:"running"`
 	Problem  string    `json:"problem"` // why the last start failed
+	Fault    string    `json:"fault"`   // why MOS's notifications cannot be followed
 	Dests    []View    `json:"destinations"`
 }
 
@@ -219,24 +235,39 @@ func state() (State, error) {
 			out.Problem = string(b)
 		}
 	}
+	if out.Running {
+		if b, err := readFile(faultPath(), 4<<10); err == nil {
+			out.Fault = string(b)
+		}
+	}
 	for _, d := range s.Destinations {
 		out.Dests = append(out.Dests, view(d, st))
 	}
 	return out, nil
 }
 
-// incoming is where the page leaves a destination to be saved, written through MOS's
-// file call, so that secrets travel in a request body and never on a command line.
-func incoming() string { return filepath.Join(runDir, "incoming.json") }
+// The page leaves a destination to be saved in a file of its own, written through MOS's file
+// call, so that secrets travel in a request body and never on a command line. One name per save:
+// two pages saving at once do not overwrite each other.
+var incomingName = regexp.MustCompile(`^incoming-[0-9a-f]{12}\.json$`)
 
-func prepare() error {
+func prepare() (string, error) {
 	if err := makeRunDir(); err != nil {
-		return err
+		return "", err
 	}
-	if err := os.Remove(incoming()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	// what a save that never finished left behind
+	old, err := filepath.Glob(filepath.Join(runDir, "incoming-*.json"))
+	if err != nil {
+		return "", err
 	}
-	return nil
+	for _, p := range old {
+		if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+		}
+	}
+	return filepath.Join(runDir, "incoming-"+randomHex(6)+".json"), nil
 }
 
 // save adds or changes one destination. A secret field left empty keeps its value,
@@ -250,7 +281,7 @@ func save(in Destination) error {
 	if in.Name == "" {
 		in.Name = s.Name
 	}
-	if len(in.Name) > 60 {
+	if utf8.RuneCountInString(in.Name) > 60 {
 		return errors.New("the name is longer than 60 characters")
 	}
 	if in.Levels == nil {
@@ -311,22 +342,22 @@ func save(in Destination) error {
 	return err
 }
 
-func apply() error {
-	b, err := readFile(incoming(), 64<<10)
+func apply(file string) error {
+	if filepath.Dir(file) != runDir || !incomingName.MatchString(filepath.Base(file)) {
+		return errors.New("that is not a file a save was prepared for")
+	}
+	b, err := readFile(file, 64<<10)
 	if err != nil {
 		return fmt.Errorf("nothing to save: %w", err)
 	}
-	if err := os.Remove(incoming()); err != nil {
+	if err := os.Remove(file); err != nil {
 		return err
 	}
 	var d Destination
 	if err := json.Unmarshal(b, &d); err != nil {
 		return errors.New("what the page sent is not a destination")
 	}
-	if err := save(d); err != nil {
-		return err
-	}
-	return nil
+	return save(d)
 }
 
 func remove(id string) error {
@@ -339,22 +370,6 @@ func remove(id string) error {
 		return nil
 	})
 	return err
-}
-
-func test(id string) (Result, error) {
-	d, ok := find(id)
-	if !ok {
-		return Result{}, errors.New("this destination no longer exists")
-	}
-	host, err := os.Hostname()
-	if err != nil {
-		host = "MOS"
-	}
-	r := deliver(d, host+" - Test", "A test message from the Apprise plugin, sent to "+d.Name+".", "info", false)
-	if len(r.Messages) == 0 && r.OK {
-		r.Messages = []string{r.Text()}
-	}
-	return r, nil
 }
 
 func run(args []string) (any, error) {
@@ -375,9 +390,10 @@ func run(args []string) (any, error) {
 	case "state":
 		return state()
 	case "prepare":
-		return map[string]string{"file": incoming()}, prepare()
+		file, err := prepare()
+		return map[string]string{"file": file}, err
 	case "apply":
-		return done(apply())
+		return done(apply(arg))
 	case "delete":
 		return done(remove(arg))
 	case "test":
@@ -389,7 +405,7 @@ func run(args []string) (any, error) {
 	case "remove":
 		return done(errors.Join(retire(), stop()))
 	}
-	return nil, errors.New("usage: mos-apprise state|prepare|apply|delete ID|test ID|setup|start|stop|remove|serve")
+	return nil, errors.New("usage: mos-apprise state|prepare|apply FILE|delete ID|test ID|setup|start|stop|remove|serve")
 }
 
 func main() {

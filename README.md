@@ -15,23 +15,26 @@ To build the package yourself: `./build.sh` (needs git and Docker) writes `dist/
 1. Open the plugin page and press "Add a destination".
 2. Pick the service. Each box says where to find its value and shows an example. Telegram, Discord, Slack, email, ntfy, Gotify, Pushover, Matrix, Signal and Home Assistant have forms. For any other service, pick "Other" and paste an [Apprise address](https://appriseit.com/services/).
 3. Choose the levels: `alert` and `warning` are on; `normal` and `info` are there if you want them.
-4. Save, then press "Test". The page shows what the service answered.
+4. Save, then press "Test". The test goes the whole way a real notification goes: MOS's notification service, its log, this plugin, the service. The page shows what came back, or that the message did not get through MOS. It goes to that destination only, but it is a MOS notification of level `info`, so it is also listed by MOS and reaches any provider of MOS that takes `info`.
 
 ## How it works
 
 - A small service reads the notification log that MOS keeps (`/var/mos/notify/notifications.json`, the file behind MOS's own list of notifications), once a second, and sends what is new. Nothing listens on the network.
+- If there is no log yet, or it is gone, the service gives MOS one notification of level `info` ("checks that it can follow MOS's notifications") and looks whether it appears.
+- If the log cannot be followed for 30 seconds (it does not appear, is not the list it was, or its newest entry has no `message` or `priority`, ex. after a MOS update), the plugin says so: one MOS notification of level `alert` and a notice on its page. MOS's own providers still work then.
 - What is already in the log when the service first starts after a boot is not sent, and no entry older than 10 minutes.
 - Each send runs Apprise once, as the user `nobody`, and exits. Nothing of Apprise stays in memory.
 - A failed send is tried again after 30 seconds, 2 minutes and 10 minutes. Then MOS gets a warning, which also reaches MOS's own providers, at most once an hour per destination. That warning is never sent through this plugin.
 - A redirect to another server is not followed.
-- Saved secrets are not sent back to the page and are removed from answers and logs.
+- Saved secrets are not sent back to the page and are removed from answers and logs. A secret shorter than six characters is removed only where it stands as a word of its own.
 
 ## Limits
 
 - Secrets are stored unencrypted in `/boot/optional/plugins/apprise/destinations.json`, as MOS's own provider files are.
 - Waiting messages and "last sent" are kept in memory. A restart of the server loses them.
 - Messages that MOS sends before the plugin has started at boot do not reach it.
-- The log is MOS's own file, not a documented interface: a change to it in a later MOS would need a new version of this plugin.
+- The log is MOS's own file, not a documented interface: a change to it in a later MOS would need a new version of this plugin. The plugin says when it notices one, see above.
+- A server address with a path (ex. `https://example.com/ntfy`) works for Gotify and Home Assistant. For ntfy, Signal and Matrix it is refused, because Apprise would read the path as something else and send elsewhere.
 - MOS's notification service reads at most 1024 bytes of a message. A longer one arrives cut and as plain text, in every provider.
 - If the service of the plugin stops, nothing starts it again until the next boot or the button on the page. MOS's own providers are not affected.
 - An Apprise address that names several receivers is retried as a whole if one of them fails, so the others can get a message twice.

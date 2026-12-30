@@ -16,6 +16,10 @@
 
     <v-alert v-if="error" type="error" variant="tonal" class="mb-4" role="alert">{{ error }}</v-alert>
     <template v-if="state">
+      <v-alert v-if="state.fault" type="error" variant="tonal" class="mb-4">
+        <p class="mb-2">MOS's notifications are not arriving here, so nothing is sent on: {{ state.fault }}.</p>
+        <p>A MOS update can cause this. Look for a new version of this plugin. MOS's own providers are not affected.</p>
+      </v-alert>
       <v-alert v-if="!state.running" type="error" variant="tonal" class="mb-4">
         <p class="mb-2">The service of this plugin is not running, so nothing is sent from here. MOS's own providers are not affected.</p>
         <p v-if="state.problem" class="mb-2">The last start failed: {{ state.problem }}</p>
@@ -44,7 +48,7 @@
         </v-card-text>
         <v-card-actions class="flex-wrap">
           <v-btn :loading="testing === d.id" :disabled="!!testing" @click="test(d)">Test</v-btn>
-          <Help text="Sends one test message now, also when the destination is off, and shows what the service answered. Test messages are not retried." />
+          <Help text="Gives MOS one test message of level info and follows it the whole way: MOS’s notification log, this plugin, the service. It goes to this destination only, also when it is off, is not retried, and also shows on MOS’s notification page." />
           <v-btn @click="edit(d)">Edit</v-btn>
           <v-btn color="error" :disabled="busy" @click="del(d)">{{ confirm === d.id ? 'Delete for good?' : 'Delete' }}</v-btn>
         </v-card-actions>
@@ -55,6 +59,7 @@
 
       <v-card v-if="form" ref="formCard" class="mb-4">
         <v-card-title class="text-wrap">{{ form.id ? 'Change destination' : 'New destination' }}</v-card-title>
+        <v-form :disabled="busy" @submit.prevent>
         <v-card-text>
           <div class="row">
             <label class="name" for="f-service">Service</label>
@@ -124,6 +129,7 @@
           </div>
           <p v-if="formError" class="text-error mt-2" role="alert">{{ formError }}</p>
         </v-card-text>
+        </v-form>
         <v-card-actions>
           <v-btn color="primary" :loading="busy" @click="submit">Save</v-btn>
           <v-btn @click="form = null">Cancel</v-btn>

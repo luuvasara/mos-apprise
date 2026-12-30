@@ -5,8 +5,6 @@ import base64
 import glob
 import json
 import os
-import resource
-import shutil
 import socket
 import subprocess
 import threading
@@ -16,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ok = True
 seen = []  # (path, headers, body)
 connects = []
+peaks = [0]  # kB, the largest sending helper seen
 mails = []
 uids = set()
 
@@ -44,7 +43,9 @@ class Stand(BaseHTTPRequestHandler):
             try:
                 if b"send.py" in open(p + "/cmdline", "rb").read():
                     # real, effective, saved and file system user
-                    uids.add(tuple(open(p + "/status").read().split("Uid:")[1].split("\n")[0].split()))
+                    status = open(p + "/status").read()
+                    uids.add(tuple(status.split("Uid:")[1].split("\n")[0].split()))
+                    peaks.append(int(status.split("VmHWM:")[1].split()[0]))
             except OSError:
                 pass
         code, extra, out = 200, {}, b'{"result":"ok","event_id":"$1","room_id":"!r:h","access_token":"at","home_server":"h","user_id":"@u:h"}'
@@ -54,6 +55,8 @@ class Stand(BaseHTTPRequestHandler):
             code, extra = 307, {"Location": "http://127.0.0.1:8099/landed"}
         elif self.path.startswith("/refuse"):
             code, out = 401, ("no such token " + self.path).encode()
+            if self.path.startswith("/refuse-long"):  # the secret lies across the place where an answer is cut
+                out = ("x" * 490 + self.path.rsplit("/", 1)[-1]).encode()
         self.send_response(code)
         for k, v in extra.items():
             self.send_header(k, v)
@@ -126,10 +129,10 @@ def app(*args, env=None):
 
 
 def save(service, name, values, levels=("alert", "warning", "normal"), enabled=False):
-    app("prepare")
-    with open("/run/mos-apprise/incoming.json", "w") as f:
+    upload = app("prepare")[1]["file"]
+    with open(upload, "w") as f:
         json.dump({"service": service, "name": name, "values": values, "levels": list(levels), "enabled": enabled}, f)
-    code, out = app("apply")
+    code, out = app("apply", upload)
     if code:
         print("save refused:", out)
         return None
@@ -168,6 +171,37 @@ check(st.get("running"), "starts while another program holds port 8971")
 check(listening(os.getpid()) != [], "control: a held port is seen by that look")
 frigate.close()
 
+LOG = "/var/mos/notify/notifications.json"
+
+
+def stand_in_notifier():
+    """what mos-notify does for us: take a message on its socket and add it to the log"""
+    s = socket.socket(socket.AF_UNIX)
+    s.bind("/run/mos-notify.sock")
+    s.listen()
+
+    def run():
+        entries = []
+        while True:
+            c, _ = s.accept()
+            m = json.loads(c.recv(4096))
+            c.close()
+            entries.append(dict(m, id=time.time_ns(), timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+            os.makedirs(os.path.dirname(LOG), exist_ok=True)
+            with open(LOG, "w") as f:
+                json.dump(entries, f)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+# "Test" goes through MOS's notifier and its log, so a notifier has to run
+if real:
+    subprocess.run(["/etc/init.d/notify"], check=True)
+else:
+    stand_in_notifier()
+    print("SKIPPED every part that needs mos-notify itself: no /in/mos-notify, a stand-in writes the log")
+time.sleep(1)
+
 # every form against a stand-in
 base = "http://127.0.0.1:8099"
 S = "SECRETvalue0123456789"
@@ -185,6 +219,17 @@ for service, (values, arrived) in local.items():
     code, r = app("test", i) if i else (1, {})
     check(i and r.get("ok") and arrived(), "%s: the stand-in got the message (%s)" % (service, [p[:60] for p, _, _ in seen][-2:]))
     check(S not in json.dumps(r), "%s: no secret in the test answer" % service)
+if real:
+    logged = json.load(open(LOG))
+    check(sum("mos-apprise: test " in e["title"] for e in logged) == len(local),
+          "every test went through the log of the real mos-notify")
+    # the same without the notifier: the test says that nothing gets through
+    os.kill(int(open("/run/n.pid").read()), 15)
+    time.sleep(0.5)
+    code, r = app("test", save("url", "nonotify", local["url"][0]))
+    check(not r["ok"] and "cannot be reached" in json.dumps(r), "without mos-notify the test fails and says why")
+    subprocess.run(["/etc/init.d/notify"], check=True)
+    time.sleep(1)
 check(uids == {("65534",) * 4}, "the sending helper runs as nobody (saw uids %s)" % uids)
 
 i = save("email", "email", {"host": "127.0.0.1", "port": "8025", "security": "none", "user": "nas@example.org",
@@ -196,7 +241,10 @@ check(r.get("ok") and any("RCPT TO:<me@example.org>" in line or "rcpt to:<me@exa
       "email: the stand-in SMTP server got a mail for the receiver (%s)" % r.get("messages"))
 check(any(S in a for a in auth), "email: logged in with the saved password")
 
+# the service sends, so it is the service that needs the proxy
 env = dict(os.environ, HTTPS_PROXY=base)
+app("stop")
+app("start", env=env)
 # samples in the form of a service's secrets are put together from parts
 # (not the form's own examples, which every state answer carries)
 push_user, push_token = "uQiRzpo4" + "DXghDmr9QzzfQu27cmTEST", "azGDORe" + "PK8gMaC0QOYAMyEEuzTEST"
@@ -210,7 +258,7 @@ fixed = {
 for service, (values, host) in fixed.items():
     connects.clear()
     i = save(service, service, values)
-    code, r = app("test", i, env=env) if i else (1, {})
+    code, r = app("test", i) if i else (1, {})
     said = json.dumps(r)
     check(i and host in connects and not r.get("ok"), "%s: Apprise takes the form and would call %s; a refusal is reported" % (service, host))
     check(S not in said and "azGDORe" not in said and "TIiajkd" not in said, "%s: no secret in the failure text: %s" % (service, str(r.get("messages"))[:120]))
@@ -231,9 +279,15 @@ code, r = app("test", i)
 check(not r["ok"] and r["answers"][0]["status"] == 401 and "no such token" in r["answers"][0]["body"] and S not in json.dumps(r),
       "the service's own answer is shown, secrets removed: %s" % r["answers"][0]["body"])
 
+seen.clear()
+i = save("url", "long", {"url": "json://127.0.0.1:8099/refuse-long/" + S})
+code, r = app("test", i)
+said = json.dumps(r)
+check("***" in said and S[:8] not in said, "no part of a secret is left where an answer is cut: ...%s" % r["answers"][0]["body"][-24:])
+
 raw = subprocess.run([B, "state"], capture_output=True, text=True).stdout
 check(not any(x in raw for x in (S, push_user, push_token, slack_parts[2])), "state never returns a secret")
-peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+peak = max(peaks)
 
 for d in json.loads(raw)["destinations"]:
     app("delete", d["id"])
@@ -254,10 +308,6 @@ def notify(priority, message):
 if real:
     save("url", "phone", {"url": "json://127.0.0.1:8099/phone"}, levels=("alert", "normal"), enabled=True)
     save("url", "broken", {"url": "json://127.0.0.1:8099/refuse/" + S}, levels=("alert",), enabled=True)
-    app("stop")
-    # mos-notify with MOS's own provider, as on a server
-    subprocess.run(["/etc/init.d/notify"], check=True)
-    app("start")
     seen.clear()
     for level in ("normal", "warning", "alert"):
         notify(level, "message " + level)
@@ -298,8 +348,16 @@ check(st["running"] and not os.path.exists(OLD) and d["levels"] == ["alert"] and
 subprocess.run(["bash", "-c", "source /in/functions; uninstall"], check=True)
 check(os.path.exists("/boot/config/notify/providers/Own.json") and not os.path.exists("/run/mos-apprise"),
       "uninstall removes what is ours and no provider of another")
-check(subprocess.run(["pgrep", "-f", "mos-apprise serve"], capture_output=True).returncode != 0 if shutil.which("pgrep") else
-      not any(b"mos-apprise\x00serve" in open(p, "rb").read() for p in glob.glob("/proc/[0-9]*/cmdline") if os.path.exists(p)),
-      "and stops the service")
+def serving():
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            if b"mos-apprise\x00serve" in open(p, "rb").read():
+                return True
+        except OSError:  # it ended meanwhile
+            pass
+    return False
+
+
+check(not serving(), "and stops the service")
 print("RESULT", "PASS" if ok else "FAIL")
 raise SystemExit(0 if ok else 1)

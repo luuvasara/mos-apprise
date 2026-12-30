@@ -21,7 +21,9 @@ image=mos-apprise-test:$$
 docker build -q $limits -t "$image" - <test/Dockerfile >/dev/null
 tmp=$(mktemp -d dist/test.XXXXXX)
 trap 'rm -rf "$tmp"; docker image rm "$image" >/dev/null' EXIT
-cp dist/apprise-*_amd64.deb functions test/e2e.py "$tmp/"
+# exactly the package just built: dist/ may hold older ones
+v=$(sed -n "s/^ *version: '\([0-9]*\.[0-9]*\.[0-9]*\)',$/\1/p" page/plugin.config.js)
+cp "dist/apprise-$v-1+mos-plugin_amd64.deb" functions test/e2e.py "$tmp/"
 [ -z "${MOS_NOTIFY:-}" ] || cp "$MOS_NOTIFY" "$tmp/mos-notify"
 tar -c -C "$tmp" . |
 	timeout 400 docker run --rm -i --network none $limits "$image" sh -euc 'mkdir /in; cd /in; tar x; python3 -I e2e.py'

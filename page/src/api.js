@@ -29,5 +29,5 @@ export async function save(destination) {
   await call('/mos/createfile', {
     path: file, content: JSON.stringify(destination), user: '0', group: '0', permissions: '600',
   });
-  return run('apply');
+  return run('apply', file);
 }

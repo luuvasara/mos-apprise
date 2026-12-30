@@ -14,6 +14,10 @@ sys.path.insert(0, os.path.join(here, "site"))
 import apprise  # noqa: E402
 import requests  # noqa: E402
 
+# Only so that nothing grows without end: the caller removes secrets first and shortens after, so no
+# secret is ever cut in half and shown.
+LIMIT = 65536
+
 answers = []
 messages = []
 
@@ -21,7 +25,7 @@ messages = []
 class Collect(logging.Handler):
     def emit(self, record):
         if len(messages) < 20:
-            messages.append(record.getMessage()[:400])
+            messages.append(record.getMessage()[:LIMIT])
 
 
 def origin(url):
@@ -52,7 +56,7 @@ def guard_requests():
     def recording_send(self, request, **kwargs):
         resp = send(self, request, **kwargs)
         if len(answers) < 10:
-            text = "" if kwargs.get("stream") else resp.text[:500]
+            text = "" if kwargs.get("stream") else resp.text[:LIMIT]
             answers.append({"host": urlsplit(request.url).netloc.rsplit("@", 1)[-1], "status": resp.status_code, "body": text})
         return resp
 

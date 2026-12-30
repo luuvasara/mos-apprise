@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -55,14 +57,65 @@ func cut(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "") + "..."
 }
 
-func redactor(secrets []string) *strings.Replacer {
+// A secret shorter than this is replaced only where it stands as a word of its own: replaced
+// everywhere, a password like "a1" would blank parts of half the words of an answer.
+const shortSecret = 6
+
+type redaction struct {
+	long  *strings.Replacer
+	short []string
+}
+
+func redactor(secrets []string) redaction {
 	// longest first, so that a secret containing another is replaced whole
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	var r redaction
 	var pairs []string
 	for _, s := range secrets {
-		pairs = append(pairs, s, "***")
+		if len(s) < shortSecret {
+			r.short = append(r.short, s)
+		} else {
+			pairs = append(pairs, s, "***")
+		}
 	}
-	return strings.NewReplacer(pairs...)
+	r.long = strings.NewReplacer(pairs...)
+	return r
+}
+
+func (r redaction) Replace(text string) string {
+	text = r.long.Replace(text)
+	for _, s := range r.short {
+		text = replaceWord(text, s)
+	}
+	return text
+}
+
+func wordRune(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }
+
+// replaceWord blanks s where no letter or digit continues it.
+func replaceWord(text, s string) string {
+	first, _ := utf8.DecodeRuneInString(s)
+	last, _ := utf8.DecodeLastRuneInString(s)
+	var out strings.Builder
+	done := 0
+	for from := 0; ; {
+		i := strings.Index(text[from:], s)
+		if i < 0 {
+			break
+		}
+		start, end := from+i, from+i+len(s)
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+		if (start > 0 && wordRune(first) && wordRune(before)) || (end < len(text) && wordRune(last) && wordRune(after)) {
+			from = start + 1
+			continue
+		}
+		out.WriteString(text[done:start])
+		out.WriteString("***")
+		done, from = end, end
+	}
+	out.WriteString(text[done:])
+	return out.String()
 }
 
 type job struct {
@@ -112,10 +165,10 @@ func deliver(d Destination, title, body, kind string, check bool) Result {
 		return fail(cut(red.Replace(fmt.Sprintf("The sending helper failed: %v %s", err, lines[len(lines)-1])), 400))
 	}
 	for i := range r.Messages {
-		r.Messages[i] = red.Replace(r.Messages[i])
+		r.Messages[i] = cut(red.Replace(r.Messages[i]), 400)
 	}
 	for i := range r.Answers {
-		r.Answers[i].Body = red.Replace(r.Answers[i].Body)
+		r.Answers[i].Body = cut(red.Replace(r.Answers[i].Body), 500)
 		r.Answers[i].Host = red.Replace(r.Answers[i].Host)
 	}
 	return r

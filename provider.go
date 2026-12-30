@@ -56,6 +56,12 @@ func oldProvider() (p provider, ours bool, err error) {
 // retire removes that provider. What was switched off or filtered on MOS's page stays so:
 // it is carried over to the destinations.
 func retire() error {
+	// the provider may be gone already while MOS's notifier still has it, if it did not restart
+	if _, err := os.Stat(restartPath()); err == nil {
+		if err := restartAfterRemoval(); err != nil {
+			return err
+		}
+	}
 	p, ours, err := oldProvider()
 	if err != nil || !ours {
 		return err
@@ -72,8 +78,26 @@ func retire() error {
 	}); err != nil {
 		return err
 	}
+	if err := makeRunDir(); err != nil {
+		return err
+	}
+	// noted first: a failed restart is then tried again at the next start
+	if err := os.WriteFile(restartPath(), nil, 0o600); err != nil {
+		return err
+	}
 	if err := os.Remove(providerFile()); err != nil {
 		return err
 	}
-	return restartNotify()
+	return restartAfterRemoval()
+}
+
+// restartPath marks a restart of MOS's notifier that is still owed. A restart of the server
+// clears it, and restarts the notifier anyway.
+func restartPath() string { return filepath.Join(runDir, "restart-notify") }
+
+func restartAfterRemoval() error {
+	if err := restartNotify(); err != nil {
+		return err
+	}
+	return os.Remove(restartPath())
 }

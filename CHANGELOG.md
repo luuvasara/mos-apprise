@@ -5,6 +5,11 @@
 - No port: the service reads MOS's notification log instead of being posted to on 127.0.0.1:8971. That port is Frigate's web port: while the plugin held it, Docker could not publish it for a container.
 - The provider `mos-apprise` of 0.1 is removed from MOS's notifications page at the update; what was switched off or filtered there stays so.
 - A start that fails is told as a MOS notification with the reason, and the page shows it.
+- A notification log that is missing or in another form is told as a MOS notification and on the page, instead of nothing being sent in silence.
+- "Test" goes through MOS's notification service and log, so it proves the whole path.
+- Secrets are removed before an answer is shortened, so no part of one is left at the cut; short secrets in an "Other" address are removed too.
+- A destination switched off or changed while a message waits is read again before the send; messages are kept while the saved destinations cannot be read.
+- ntfy, Signal and Matrix refuse a server address with a path instead of sending elsewhere.
 
 ## 0.1.1
 

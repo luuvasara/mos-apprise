@@ -44,6 +44,8 @@ type watcher struct {
 	mod   time.Time
 	size  int64
 	dirty bool
+	since time.Time // set when the first look failed: what is newer than this is not old
+	bad   error     // the newest entry is not in the form this version knows
 }
 
 func seenPath() string { return filepath.Join(runDir, "seen.json") }
@@ -60,9 +62,17 @@ func newWatcher() *watcher {
 }
 
 // poll returns the messages that are new in the log. What is there at the first look is old.
-func (w *watcher) poll() ([]Message, error) {
+// An error means that the log cannot be followed; messages may come with it.
+func (w *watcher) poll() (out []Message, err error) {
+	defer func() {
+		if err != nil && w.seen == nil && w.since.IsZero() {
+			// mos-notify stamps a message a moment before it is written
+			w.since = time.Now().Add(-5 * time.Second)
+		}
+	}()
 	fi, err := os.Stat(messageLog)
 	if errors.Is(err, fs.ErrNotExist) {
+		w.bad = nil
 		if w.seen == nil {
 			w.seen, w.dirty = map[string]int{}, true
 		}
@@ -72,7 +82,7 @@ func (w *watcher) poll() ([]Message, error) {
 		return nil, err
 	}
 	if fi.ModTime().Equal(w.mod) && fi.Size() == w.size {
-		return nil, nil
+		return nil, w.bad
 	}
 	b, err := readFile(messageLog, 16<<20)
 	if err != nil {
@@ -81,17 +91,21 @@ func (w *watcher) poll() ([]Message, error) {
 	var all []entry
 	// mos-notify rewrites the file in place: half of it does not parse, the next look does
 	if err := json.Unmarshal(b, &all); err != nil {
-		return nil, fmt.Errorf("%s does not parse: %w", messageLog, err)
+		return nil, fmt.Errorf("%s is not the list of notifications this version knows: %w", messageLog, err)
 	}
-	var out []Message
 	now := map[string]int{}
 	for _, e := range all {
 		k := e.key()
 		now[k]++
-		if w.seen == nil || now[k] <= w.seen[k] || e.Message == "" {
+		t, terr := time.Parse(time.RFC3339Nano, e.Timestamp)
+		if w.seen == nil {
+			if w.since.IsZero() || terr != nil || t.Before(w.since) {
+				continue
+			}
+		} else if now[k] <= w.seen[k] {
 			continue
 		}
-		if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil && time.Since(t) > maxAge {
+		if e.Message == "" || terr == nil && time.Since(t) > maxAge {
 			continue
 		}
 		level := e.Priority
@@ -101,7 +115,12 @@ func (w *watcher) poll() ([]Message, error) {
 		out = append(out, Message{Title: e.Title, Body: e.Message, Level: level})
 	}
 	w.seen, w.mod, w.size, w.dirty = now, fi.ModTime(), fi.Size(), true
-	return out, nil
+	// mos-notify gives every entry a message and a priority
+	w.bad = nil
+	if n := len(all); n > 0 && (all[n-1].Message == "" || all[n-1].Priority == "") {
+		w.bad = fmt.Errorf("the newest entry of %s has no message or no priority: the form of the log is not the one this version knows", messageLog)
+	}
+	return out, w.bad
 }
 
 // keep notes what was seen, for a restart of the service.

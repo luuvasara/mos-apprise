@@ -49,6 +49,16 @@ func server(v string) (string, string, error) {
 	return u.Host + strings.TrimRight(u.EscapedPath(), "/"), s, nil
 }
 
+// bareServer is server for the services that read a path as topics, targets or a room: a server
+// that answers under a path would silently be sent to somewhere else.
+func bareServer(v, name string) (string, string, error) {
+	h, s, err := server(v)
+	if err == nil && strings.Contains(h, "/") {
+		err = fmt.Errorf("%s cannot be reached under a path (%s), only at a host and port, ex. https://%s.example.com", name, h[strings.Index(h, "/"):], strings.ToLower(name))
+	}
+	return h, s, err
+}
+
 func webhook(v, prefix string) (string, error) {
 	if !strings.HasPrefix(v, prefix) || strings.ContainsAny(v, "?# ") {
 		return "", fmt.Errorf("the webhook address must start with %s", prefix)
@@ -117,7 +127,7 @@ var services = []Service{
 			Hint: "The name you subscribe to in the app. On ntfy.sh anyone who knows it can read it, so pick a long random one."},
 		{Key: "token", Label: "Access token", Optional: true, Secret: true, Example: "tk_exampleexample", Hint: "Only for protected topics: ntfy account page, Access tokens."}},
 		build: func(v map[string]string) (string, error) {
-			h, s, err := server(v["server"])
+			h, s, err := bareServer(v["server"], "ntfy")
 			if err != nil {
 				return "", err
 			}
@@ -155,7 +165,7 @@ var services = []Service{
 		{Key: "password", Label: "Password", Secret: true, Example: "password of that account", Hint: "The password of the sending account."},
 		{Key: "room", Label: "Room", Example: "#nas:matrix.org", Hint: "Room settings, Advanced or Addresses. The sender must have joined it."}},
 		build: func(v map[string]string) (string, error) {
-			h, s, err := server(v["server"])
+			h, s, err := bareServer(v["server"], "Matrix")
 			if err != nil {
 				return "", err
 			}
@@ -166,7 +176,7 @@ var services = []Service{
 		{Key: "from", Label: "Sender number", Example: "+358401234567", Hint: "The number registered in signal-cli-rest-api."},
 		{Key: "to", Label: "Receiver number", Example: "+358407654321", Hint: "Who gets the message, with country code."}},
 		build: func(v map[string]string) (string, error) {
-			h, s, err := server(v["server"])
+			h, s, err := bareServer(v["server"], "Signal")
 			if err != nil {
 				return "", err
 			}
@@ -296,6 +306,26 @@ func secretsOf(d Destination, addr string) []string {
 	for _, p := range strings.FieldsFunc(tail, separator) {
 		if len(p) >= 6 {
 			add(p)
+		}
+	}
+	// In a free address nobody said which part is secret: also a short host without a dot, short
+	// parts of the path and short values of options, from three characters on. Option names stay.
+	if d.Service == "url" {
+		host, port, has := strings.Cut(authority, ":")
+		if has && !digits(port) {
+			host = authority
+		}
+		path, query, _ := strings.Cut(tail, "?")
+		parts := append(strings.FieldsFunc(path, separator), host)
+		for _, pair := range strings.Split(query, "&") {
+			if _, v, ok := strings.Cut(pair, "="); ok {
+				parts = append(parts, v)
+			}
+		}
+		for _, p := range parts {
+			if len(p) >= 3 && len(p) < shortSecret && !strings.Contains(p, ".") {
+				add(p)
+			}
 		}
 	}
 	return out

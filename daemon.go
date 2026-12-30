@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -77,17 +79,18 @@ func (d *daemon) change(id string, f func(*Status)) {
 	}
 }
 
-func find(id string) (Destination, bool) {
+// find tells "no such destination" apart from "the store cannot be read".
+func find(id string) (Destination, bool, error) {
 	s, err := loadStore()
 	if err != nil {
-		log.Print(err)
+		return Destination{}, false, err
 	}
 	for _, x := range s.Destinations {
 		if x.ID == id {
-			return x, true
+			return x, true, nil
 		}
 	}
-	return Destination{}, false
+	return Destination{}, false, nil
 }
 
 // accept puts a message into the queue of every destination that wants its level.
@@ -124,13 +127,26 @@ func (d *daemon) work(id string, q chan Message) {
 }
 
 func (d *daemon) one(id string, q chan Message, m Message) {
-	for try := 0; ; try++ {
-		x, ok := find(id)
+	said := false
+	for try := 0; ; {
+		d.slots <- struct{}{}
+		// read only now: it may have been changed while this waited for its turn
+		x, ok, err := find(id)
+		if err != nil {
+			// the message stays until the store can be read again
+			<-d.slots
+			if !said {
+				log.Print(err)
+				said = true
+			}
+			time.Sleep(retryAfter[0])
+			continue
+		}
 		if !ok || !x.Enabled {
+			<-d.slots
 			d.change(id, func(st *Status) { st.Waiting, st.Retrying = len(q), false })
 			return
 		}
-		d.slots <- struct{}{}
 		r := deliver(x, m.Title, m.Body, kind(m.Level), false)
 		<-d.slots
 		now := time.Now().Format(time.RFC3339)
@@ -146,6 +162,7 @@ func (d *daemon) one(id string, q chan Message, m Message) {
 			return
 		}
 		time.Sleep(retryAfter[try])
+		try++
 	}
 }
 
@@ -199,32 +216,68 @@ func serve() error {
 	if err := writeFile(statusPath(), d.status); err != nil {
 		return err
 	}
+	if err := os.Remove(faultPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	w := newWatcher()
-	ready, last := false, ""
+	var (
+		trouble fault
+		probed  time.Time // when MOS was given a message to see that the log appears
+		pending []Message // not yet in a queue, because the store could not be read
+		said    = ""
+		ready   = false
+	)
 	for ; ; time.Sleep(pollEvery) {
 		msgs, err := w.poll()
-		if err != nil {
-			// said once, not every second
-			if err.Error() != last {
-				log.Print(err)
-				last = err.Error()
+		_, serr := os.Stat(messageLog)
+		missing := errors.Is(serr, fs.ErrNotExist)
+		switch {
+		case !missing:
+			probed = time.Time{}
+		case probed.IsZero():
+			// No log is usual on a server without a notification since its start, and it may
+			// be taken away later: give MOS a message and see that the log appears.
+			terr := tell("check", "The Apprise plugin checks that it can follow MOS's notifications.", "info")
+			if terr != nil {
+				err = fmt.Errorf("MOS's notification service cannot be reached: %w", terr)
+			} else {
+				probed = time.Now()
 			}
-			continue
+		case err == nil && time.Since(probed) >= faultAfter:
+			err = fmt.Errorf("MOS does not write its notification log %s: a message given to it did not appear there", messageLog)
+			trouble.since = probed
 		}
-		last = ""
-		if len(msgs) > 0 {
+		trouble.note(err)
+		for _, m := range msgs {
+			if i, nonce, ok := testNonce(m.Title); ok {
+				go d.testRun(nonce, m.Title[:i]+"Test", m.Body)
+				continue
+			}
+			pending = append(pending, m)
+		}
+		if len(pending) > queueLength {
+			log.Printf("%d messages dropped while the destinations could not be read", len(pending)-queueLength)
+			pending = pending[len(pending)-queueLength:]
+		}
+		if len(pending) > 0 {
 			s, err := loadStore()
-			if err != nil {
+			switch {
+			case err == nil:
+				for _, m := range pending {
+					d.accept(s, m)
+				}
+				pending, said = nil, ""
+			case err.Error() != said:
+				said = err.Error()
 				log.Print(err)
 			}
-			for _, m := range msgs {
-				d.accept(s, m)
+		}
+		if len(pending) == 0 {
+			if err := w.keep(); err != nil {
+				log.Print("what was seen is not noted: ", err)
 			}
 		}
-		if err := w.keep(); err != nil {
-			log.Print("what was seen is not noted: ", err)
-		}
-		// only now is nothing that arrives missed
+		// from here on nothing that arrives is missed
 		if !ready {
 			if err := os.WriteFile(readyPath(), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 				return err
