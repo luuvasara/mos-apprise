@@ -48,7 +48,7 @@
         </v-card-text>
         <v-card-actions class="flex-wrap">
           <v-btn :loading="testing === d.id" :disabled="!!testing" @click="test(d)">Test</v-btn>
-          <Help text="Gives MOS one test message of level info and follows it the whole way: MOS’s notification log, this plugin, the service. It goes to this destination only, also when it is off, is not retried, and also shows on MOS’s notification page." />
+          <Help text="Gives MOS one test message of level info and follows it the whole way: MOS’s notification log, this plugin, the service. It goes to this destination only, also when it is off, is not retried, and also shows on MOS’s notification page and in MOS’s own providers that take info." />
           <v-btn @click="edit(d)">Edit</v-btn>
           <v-btn color="error" :disabled="busy" @click="del(d)">{{ confirm === d.id ? 'Delete for good?' : 'Delete' }}</v-btn>
         </v-card-actions>
