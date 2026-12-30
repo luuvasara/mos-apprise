@@ -2,7 +2,7 @@
 
 ## 2026.1230.1
 
-- No port: the service reads MOS's notification log instead of being posted to on 127.0.0.1:8971. That port is Frigate's web port: with Frigate running the setup failed, and after a restart Frigate could not have started.
+- No port: the service reads MOS's notification log instead of being posted to on 127.0.0.1:8971. That port is Frigate's web port: while the plugin held it, Docker could not publish it for a container.
 - The provider `mos-apprise` of 0.1 is removed from MOS's notifications page at the update; what was switched off or filtered there stays so.
 - A start that fails is told as a MOS notification with the reason, and the page shows it.
 
