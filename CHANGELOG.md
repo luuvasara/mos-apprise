@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When the plugin is installed over itself, the running service is replaced by the one of the new version.
 - The package takes its homepage, author and support link from the hub entry.
 
 ## 2026.1231.2

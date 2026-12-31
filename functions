@@ -4,7 +4,7 @@
 # Starts the service. Why a start fails is sent as a MOS notification by the program itself:
 # MOS drops what a function prints.
 install() {
-	/usr/bin/plugins/mos-apprise setup >/dev/null
+	/usr/bin/plugins/mos-apprise stop >/dev/null && /usr/bin/plugins/mos-apprise setup >/dev/null
 }
 
 # The service runs from memory: start it again after each boot.
