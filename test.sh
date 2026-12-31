@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 golang=golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 limits="--memory=1500m --memory-swap=1500m"
 
-tar -c go.mod ./*.go functions build.sh test.sh maintainer.json plugins python test |
+tar -c go.mod page/plugin.config.js page/vite.config.js ./*.go functions build.sh test.sh maintainer.json plugins python test |
 	docker run --rm -i $limits "$golang" sh -euc 'mkdir /w; cd /w; tar x
 		apt-get update -qq >&2; apt-get install -qq -y --no-install-recommends jq shellcheck python3 >&2
 		gofmt -d .; test -z "$(gofmt -l .)"

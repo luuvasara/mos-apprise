@@ -17,7 +17,7 @@ mkdir -p dist
 tmp=$(mktemp -d dist/build.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-tar -c page/package.json page/package-lock.json page/plugin.config.js page/vite.config.js page/index.html page/src --transform='s,^images/apprise\.png$,page/public/icon.png,' images/apprise.png |
+tar -c plugins/apprise.json page/package.json page/package-lock.json page/plugin.config.js page/vite.config.js page/index.html page/src --transform='s,^images/apprise\.png$,page/public/icon.png,' images/apprise.png |
 	docker run --rm -i $limits "$node" sh -euc 'mkdir /w; cd /w; tar x; cd page; npm ci --no-audit --no-fund >&2; npm run build >&2; tar c dist' >"$tmp/page.tar"
 
 # Apprise and what it needs, only the files whose checksums are in the lock file.
