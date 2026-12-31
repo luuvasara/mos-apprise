@@ -4,6 +4,20 @@
 
 A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System for NAS, home servers and homelabs. It sends MOS notifications (alerts, warnings, news) on to Telegram, email, ntfy, Discord, Signal, Matrix, Home Assistant and more than a hundred other services with the [Apprise](https://github.com/caronc/apprise) library ([its list of services](https://appriseit.com/services/)).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
+  <img src="images/screenshot-1.png" alt="Apprise page with three destinations (Telegram, email and ntfy), the levels each one gets, when it last sent and the last error">
+</picture>
+
+*Each place gets only the levels you give it, and a failed send says why.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
+  <img src="images/screenshot-2.png" alt="New destination form: the service to pick, a name, the fields that service needs with where to find each, levels to send and an on switch">
+</picture>
+
+*Each field says where its value is found; secrets are not shown again after saving.*
+
 It works beside MOS's own notification providers and never replaces them. It opens no network port, so it cannot collide with a container. It needs no Docker and no array, so it can still report when one of them fails.
 
 ## Install
