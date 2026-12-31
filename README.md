@@ -1,3 +1,5 @@
+<img src="images/apprise.png" alt="Apprise Notifications icon" width="96" align="right">
+
 # mos-apprise
 
 A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System for NAS, home servers and homelabs. It sends MOS notifications (alerts, warnings, news) on to Telegram, email, ntfy, Discord, Signal, Matrix, Home Assistant and more than a hundred other services with the [Apprise](https://github.com/caronc/apprise) library ([its list of services](https://appriseit.com/services/)).
