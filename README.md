@@ -13,7 +13,7 @@ A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
-  <img src="images/screenshot-2.png" alt="New destination form: the service to pick, a name, the fields that service needs with where to find each, levels to send and an on switch">
+  <img src="images/screenshot-2.png" alt="New destination form: the service to pick, a name, the field that service needs with where to find it, and the levels to send">
 </picture>
 
 *Each field says where its value is found; secrets are not shown again after saving.*
