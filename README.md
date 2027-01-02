@@ -4,6 +4,10 @@
 
 A plugin for [MOS](https://docs.mos-official.net/), the Modular Operating System for NAS, home servers and homelabs. It sends MOS notifications (alerts, warnings, news) on to Telegram, email, ntfy, Discord, Signal, Matrix, Home Assistant and more than a hundred other services with the [Apprise](https://github.com/caronc/apprise) library ([its list of services](https://appriseit.com/services/)).
 
+## Why this plugin
+
+MOS 0.6.4 sends its notifications to Discord, email, Gotify, ntfy, Pushbits and providers you add yourself. If you read your messages somewhere else, for example in Telegram, Signal or Home Assistant, a warning about a failing disk waits on a page you do not open every day. This plugin was made so that warnings reach the place you already look at.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
   <img src="images/screenshot-1.png" alt="Apprise page with three destinations (Telegram, email and ntfy), the levels each one gets, when it last sent and the last error">
