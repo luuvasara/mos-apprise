@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2027.102.1
 
 - The page and the README say that an update of the plugin, like a restart of the server, empties the waiting messages and the "last sent" time.
 
