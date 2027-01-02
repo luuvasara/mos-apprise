@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The page and the README say that an update of the plugin, like a restart of the server, empties the waiting messages and the "last sent" time.
+
 ## 2027.101.1
 
 - When the plugin is installed over itself, the running service is replaced by the one of the new version.

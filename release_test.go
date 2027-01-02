@@ -65,3 +65,19 @@ func TestInstallReplacesTheRunningProgram(t *testing.T) {
 		}
 	}
 }
+
+// The service starts again at an update too, and what it keeps in memory is gone.
+func TestTextsSayAnUpdateEmptiesWhatIsKept(t *testing.T) {
+	for file, want := range map[string]string{
+		"README.md":           "A restart of the server or an update of the plugin loses them.",
+		"page/src/Plugin.vue": "nothing since the plugin's service started",
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s does not say %q", file, want)
+		}
+	}
+}

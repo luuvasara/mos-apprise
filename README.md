@@ -51,7 +51,7 @@ To build the package yourself: `./build.sh` (needs git and Docker) writes `dist/
 ## Limits
 
 - Secrets are stored unencrypted in `/boot/optional/plugins/apprise/destinations.json`, as MOS's own provider files are.
-- Waiting messages and "last sent" are kept in memory. A restart of the server loses them.
+- Waiting messages and "last sent" are kept in memory. A restart of the server or an update of the plugin loses them.
 - Messages that MOS sends before the plugin has started at boot do not reach it.
 - The log is MOS's own file, not a documented interface: a change to it in a later MOS would need a new version of this plugin. The plugin says when it notices one, see above.
 - A server address with a path (ex. `https://example.com/ntfy`) works for Gotify and Home Assistant. For ntfy, Signal and Matrix it is refused, because Apprise would read the path as something else and send elsewhere.

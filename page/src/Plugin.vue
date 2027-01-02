@@ -36,7 +36,7 @@
           </div>
           <div>{{ d.summary }}</div>
           <div>Gets: {{ d.levels.join(', ') }}</div>
-          <div>Last sent: {{ when(d.status.lastSent) || 'nothing since the server started' }}</div>
+          <div>Last sent: {{ when(d.status.lastSent) || `nothing since the plugin's service started` }}</div>
           <div v-if="d.status.lastError" class="text-error">
             Last error, {{ when(d.status.errorAt) }}: {{ d.status.lastError }}
           </div>
@@ -139,7 +139,7 @@
       <p class="text-caption">
         A failed send is tried again after 30 seconds, 2 minutes and 10 minutes. Then MOS gets a warning, which also goes
         to MOS's own providers, at most once an hour per destination. Waiting messages and the last sent and error times
-        are kept in memory and are empty after a restart. The saved destinations, secrets included, are in
+        are kept in memory and are empty after a restart of the server or an update of the plugin. The saved destinations, secrets included, are in
         /boot/optional/plugins/apprise, unencrypted, like MOS's own provider files. The plugin opens no network
         port, so it can never take one that a container needs: it reads the notification log that MOS itself keeps.
       </p>
